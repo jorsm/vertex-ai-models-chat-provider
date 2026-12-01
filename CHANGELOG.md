@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- Update Gemini 4 Carbon and Gemini 4 Argon estimated pricing to the standard global rates ($4 input, $20 output, and $0.20 cache read per million tokens) after promotional pricing ended on November 30, 2026.
+
 ## [0.7.14] — 2026-11-20
 
 ### Added
