@@ -99,10 +99,10 @@ for (const [
         ],
         "high",
     ],
-    // Carbon and Argon use the global promotional rates through November 30, 2026.
+    // Carbon and Argon use the standard global rates starting December 1, 2026.
     [
         "gemini-4-carbon",
-        { input: 2, output: 10, cache_read: 0.1, cache_create: 0 },
+        { input: 4, output: 20, cache_read: 0.2, cache_create: 0 },
         [
             "low",
             "medium",
@@ -112,7 +112,7 @@ for (const [
     ],
     [
         "gemini-4-argon",
-        { input: 2, output: 10, cache_read: 0.1, cache_create: 0 },
+        { input: 4, output: 20, cache_read: 0.2, cache_create: 0 },
         [
             "low",
             "medium",

@@ -90,6 +90,8 @@ export class CostStatusBar implements vscode.Disposable {
                 catalogDesc = "Workspace Override (`.vscode/models.json`)";
             } else if (catalogSource === "user") {
                 catalogDesc = "User Override";
+            } else if (catalogSource === "remote") {
+                catalogDesc = "Remote Catalog";
             } else if (catalogSource === "proxy") {
                 catalogDesc = "Server Catalog";
             }
