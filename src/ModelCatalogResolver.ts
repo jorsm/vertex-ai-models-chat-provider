@@ -4,8 +4,31 @@ import { ModelCatalog } from "./providers/VertexModelProvider";
 import { Logger } from "./utils/Logger";
 import { parseModelCatalog } from "./ModelCatalogParser";
 
-export const REMOTE_MODEL_CATALOG_URL = "https://github.com/jorsm/vertex-ai-models-chat-provider/raw/refs/heads/main/src/models.json";
+export const REMOTE_MODEL_CATALOG_DEFAULT_BRANCH = "main";
+export const REMOTE_MODEL_CATALOG_REPO = "jorsm/vertex-ai-models-chat-provider";
 export const REMOTE_MODEL_CATALOG_TIMEOUT_MS = 10_000;
+
+export function buildRemoteModelCatalogUrl(branch: string): string {
+    return `https://github.com/${REMOTE_MODEL_CATALOG_REPO}/raw/refs/heads/${branch}/src/models.json`;
+}
+
+export const REMOTE_MODEL_CATALOG_URL = buildRemoteModelCatalogUrl(REMOTE_MODEL_CATALOG_DEFAULT_BRANCH);
+
+export function resolveRemoteModelCatalogBranch(configuredBranch: unknown): { branch: string } | { invalid: string } {
+    if (typeof configuredBranch !== "string") {
+        return { branch: REMOTE_MODEL_CATALOG_DEFAULT_BRANCH };
+    }
+    const trimmed = configuredBranch.trim();
+    if (!trimmed) {
+        return { branch: REMOTE_MODEL_CATALOG_DEFAULT_BRANCH };
+    }
+    if (trimmed.startsWith("/") || trimmed.endsWith("/") || trimmed.includes("//") || trimmed.includes("..")) {
+        return { invalid: trimmed };
+    }
+    const segments = trimmed.split("/");
+    const valid = segments.every((segment) => /^[A-Za-z0-9._-]+$/.test(segment) && !segment.startsWith(".") && !segment.startsWith("-") && !segment.endsWith(".") && !segment.endsWith(".lock"));
+    return valid ? { branch: trimmed } : { invalid: trimmed };
+}
 
 export type LocalCatalogSource = "workspace" | "user" | "remote" | "bundled";
 export type CatalogSource = LocalCatalogSource | "proxy";
@@ -23,7 +46,7 @@ interface ResolvedCatalog {
 
 /**
  * Resolves the effective model catalog at runtime with precedence:
- *   Workspace (.vscode/models.json)  >  User (globalStorageUri/models.json)  >  Remote (GitHub main)  >  Bundled (src/models.json)
+ *   Workspace (.vscode/models.json)  >  User (globalStorageUri/models.json)  >  Remote (GitHub configured branch, default main)  >  Bundled (src/models.json)
  *
  * A custom file fully *replaces* the remote and bundled catalogs (it is not merged).
  * When no custom file is present (or it fails to parse), the resolver downloads the latest
@@ -36,7 +59,7 @@ interface ResolvedCatalog {
 export class ModelCatalogResolver implements vscode.Disposable {
     private readonly logger = new Logger("ModelCatalogResolver");
     private readonly userCatalogUri: vscode.Uri;
-    private readonly remoteUrl: string;
+    private readonly remoteUrlOverride: string | undefined;
     private readonly remoteTimeoutMs: number;
     private readonly fetchFn: typeof fetch | undefined;
 
@@ -59,7 +82,7 @@ export class ModelCatalogResolver implements vscode.Disposable {
         options: ModelCatalogResolverOptions = {},
     ) {
         this.userCatalogUri = vscode.Uri.joinPath(context.globalStorageUri, "models.json");
-        this.remoteUrl = options.remoteUrl ?? REMOTE_MODEL_CATALOG_URL;
+        this.remoteUrlOverride = options.remoteUrl;
         this.remoteTimeoutMs = options.remoteTimeoutMs ?? REMOTE_MODEL_CATALOG_TIMEOUT_MS;
         this.fetchFn = options.fetchFn;
     }
@@ -189,7 +212,7 @@ export class ModelCatalogResolver implements vscode.Disposable {
             return resolved;
         }
 
-        // 3. Remote (GitHub main)
+        // 3. Remote (GitHub configured branch, default main)
         const remoteCatalog = await this.tryFetchRemoteCatalog();
         if (remoteCatalog) {
             const resolved: ResolvedCatalog = { catalog: remoteCatalog, source: "remote" };
@@ -210,7 +233,21 @@ export class ModelCatalogResolver implements vscode.Disposable {
     }
 
     private async tryFetchRemoteCatalog(): Promise<ModelCatalog | null> {
-        const remoteUrl = this.remoteUrl ?? REMOTE_MODEL_CATALOG_URL;
+        let remoteUrl: string;
+        let branchLabel: string | undefined;
+        if (this.remoteUrlOverride) {
+            remoteUrl = this.remoteUrlOverride;
+        } else {
+            const configuredBranch = vscode.workspace.getConfiguration("vertexAiChat").get<string>("modelCatalogBranch");
+            const resolvedBranch = resolveRemoteModelCatalogBranch(configuredBranch);
+            if ("invalid" in resolvedBranch) {
+                this.logger.log(`⚠️ Invalid remote model catalog branch "${resolvedBranch.invalid}" in vertexAiChat.modelCatalogBranch (only valid branch names for ${REMOTE_MODEL_CATALOG_REPO} are allowed). Falling back to bundled models.json.`);
+                return null;
+            }
+            branchLabel = resolvedBranch.branch;
+            remoteUrl = buildRemoteModelCatalogUrl(resolvedBranch.branch);
+        }
+
         const timeoutMs = this.remoteTimeoutMs ?? REMOTE_MODEL_CATALOG_TIMEOUT_MS;
         const fetchFn = this.fetchFn ?? globalThis.fetch;
 
@@ -220,7 +257,8 @@ export class ModelCatalogResolver implements vscode.Disposable {
         }
 
         const startedAt = Date.now();
-        this.logger.log(`🌐 Downloading remote model catalog from ${remoteUrl} (timeout ${timeoutMs}ms)…`);
+        const branchSuffix = branchLabel ? ` (branch "${branchLabel}")` : "";
+        this.logger.log(`🌐 Downloading remote model catalog${branchSuffix} from ${remoteUrl} (timeout ${timeoutMs}ms)…`);
 
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -258,7 +296,7 @@ export class ModelCatalogResolver implements vscode.Disposable {
         try {
             const catalog = parseModelCatalog(parsed);
             const elapsedMs = Date.now() - startedAt;
-            this.logger.log(`✅ Loaded remote model catalog from ${remoteUrl} (${catalog.candidateModels.length} candidate model(s)) in ${elapsedMs}ms.`);
+            this.logger.log(`✅ Loaded remote model catalog${branchSuffix} from ${remoteUrl} (${catalog.candidateModels.length} candidate model(s)) in ${elapsedMs}ms.`);
             return catalog;
         } catch (error: unknown) {
             const detail = error instanceof Error ? error.message : String(error);

@@ -26,7 +26,7 @@ Don't create new Markdown outside `docs/specs/`, `.claude/skills/`, `AGENTS.md`,
 - `src/providers/VertexModelProvider.ts` — the interface every vendor provider implements
 - `src/ProxyGateway.ts`, `src/auth/ProxyAuth.ts` — proxy transport: URL validation, catalog discovery, gcloud ID-token auth, gateway error normalization
 - `src/auth/` — auth method selection, ADC and service-account credentials, gcloud login helpers
-- `src/ModelCatalogResolver.ts`, `src/ModelCatalogParser.ts`, `src/models.json`, `schemas/models.schema.json` — model catalog: remote `main` catalog with bundled fallback, user/workspace overrides, schema
+- `src/ModelCatalogResolver.ts`, `src/ModelCatalogParser.ts`, `src/models.json`, `schemas/models.schema.json` — model catalog: remote GitHub catalog (`vertexAiChat.modelCatalogBranch`, default `main`) with bundled fallback, user/workspace overrides, schema
 - `src/effort/` — thinking-effort settings, picker and resolution per model
 - `src/utils/` — shared helpers: `retry.ts` (`withRetry` and the shared retry policy, bounded by `vertexAiChat.retryMaxDurationMinutes`, default 30), discovery probing, cancellation, the gcloud runner, `Logger`, token estimation
 - `src/UsageTrackerService.ts`, `src/CostStatusBar.ts`, `src/DashboardWebview.ts`, `media/` — local usage and cost tracking, status bar, dashboard webview

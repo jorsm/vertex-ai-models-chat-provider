@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- Download the default `models.json` catalog remotely from `https://github.com/jorsm/vertex-ai-models-chat-provider/raw/refs/heads/main/src/models.json` (when no proxy, workspace, or user catalog override is active), falling back to the bundled `models.json` if the download or validation fails. Running **Google Agent Platform: Refresh Models** invalidates the cache and re-fetches the remote catalog.
+- Download the default `models.json` catalog remotely from `jorsm/vertex-ai-models-chat-provider` on GitHub (`https://github.com/jorsm/vertex-ai-models-chat-provider/raw/refs/heads/<branch>/src/models.json`) when no proxy, workspace, or user catalog override is active, falling back to the bundled `models.json` if the download or validation fails. Added `vertexAiChat.modelCatalogBranch` (defaults to `main`, and falls back to `main` when empty) to choose the repository branch while keeping the repository fixed. Running **Google Agent Platform: Refresh Models** or changing `vertexAiChat.modelCatalogBranch` invalidates the cache and re-fetches the remote catalog.
 
 ### Changed
 

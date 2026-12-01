@@ -5,6 +5,7 @@ const test = require("node:test");
 const logs = [];
 const files = new Map();
 let workspaceFolders;
+let configuredBranch;
 const statusBarItem = { show() {}, dispose() {} };
 
 const vscode = {
@@ -35,7 +36,7 @@ const vscode = {
             return workspaceFolders;
         },
         getConfiguration: () => ({
-            get: (_key, fallback) => fallback,
+            get: (key, fallback) => (key === "modelCatalogBranch" ? configuredBranch : fallback),
             inspect: () => ({}),
         }),
         fs: {
@@ -74,14 +75,14 @@ class Logger {
 }
 
 const originalLoad = Module._load;
-let ModelCatalogResolver, REMOTE_MODEL_CATALOG_URL, VertexChatModelDispatcher, CostStatusBar;
+let ModelCatalogResolver, REMOTE_MODEL_CATALOG_URL, buildRemoteModelCatalogUrl, VertexChatModelDispatcher, CostStatusBar;
 try {
     Module._load = function (request, parent, isMain) {
         if (request === "vscode") return vscode;
         if (request.endsWith("/Logger")) return { Logger };
         return originalLoad.call(this, request, parent, isMain);
     };
-    ({ ModelCatalogResolver, REMOTE_MODEL_CATALOG_URL } = require("../out/ModelCatalogResolver.js"));
+    ({ ModelCatalogResolver, REMOTE_MODEL_CATALOG_URL, buildRemoteModelCatalogUrl } = require("../out/ModelCatalogResolver.js"));
     ({ VertexChatModelDispatcher } = require("../out/VertexChatModelDispatcher.js"));
     ({ CostStatusBar } = require("../out/CostStatusBar.js"));
 } finally {
@@ -101,6 +102,7 @@ test.beforeEach(() => {
     logs.length = 0;
     files.clear();
     workspaceFolders = undefined;
+    configuredBranch = undefined;
 });
 
 // Catches regressions where the default catalog ignores the GitHub raw main URL, fails to log the download, or re-fetches on every call.
@@ -128,6 +130,85 @@ test("downloads the remote catalog from GitHub main, logs it clearly, and caches
     assert(logs.some((line) => line.includes("Downloading remote model catalog") && line.includes(REMOTE_MODEL_CATALOG_URL)));
     assert(logs.some((line) => line.includes("Loaded remote model catalog") && line.includes(REMOTE_MODEL_CATALOG_URL)));
 });
+
+// Catches regressions where an empty or whitespace modelCatalogBranch breaks backward compatibility instead of defaulting to main.
+for (const value of [
+    undefined,
+    "",
+    "   ",
+]) {
+    test(`defaults remote model catalog branch to main when modelCatalogBranch is ${JSON.stringify(value)}`, async () => {
+        configuredBranch = value;
+        const remote = makeRemoteCatalog();
+        const urls = [];
+        const resolver = new ModelCatalogResolver(context, {
+            fetchFn: async (url) => {
+                urls.push(String(url));
+                return new Response(JSON.stringify(remote), { status: 200 });
+            },
+        });
+
+        const catalog = await resolver.getEffectiveCatalog();
+        assert.deepEqual(catalog, remote);
+        assert.deepEqual(urls, ["https://github.com/jorsm/vertex-ai-models-chat-provider/raw/refs/heads/main/src/models.json"]);
+    });
+}
+
+// Catches hardcoded main URLs that ignore vertexAiChat.modelCatalogBranch or break on nested branch names.
+test("fetches from the configured branch on jorsm/vertex-ai-models-chat-provider and switches on cache invalidation", async () => {
+    configuredBranch = "  develop  ";
+    const developCatalog = makeRemoteCatalog({ input: 5, output: 25, cache_read: 0.5, cache_create: 0 });
+    const featureCatalog = makeRemoteCatalog({ input: 6, output: 30, cache_read: 0.6, cache_create: 0 });
+    const urls = [];
+    const resolver = new ModelCatalogResolver(context, {
+        fetchFn: async (url) => {
+            urls.push(String(url));
+            const payload = String(url).includes("/refs/heads/develop/") ? developCatalog : featureCatalog;
+            return new Response(JSON.stringify(payload), { status: 200 });
+        },
+    });
+
+    assert.deepEqual(await resolver.getEffectiveCatalog(), developCatalog);
+    configuredBranch = "feature/gemini-costs-1december";
+    resolver.invalidateCache();
+    assert.deepEqual(await resolver.getEffectiveCatalog(), featureCatalog);
+    assert.deepEqual(urls, [
+        buildRemoteModelCatalogUrl("develop"),
+        buildRemoteModelCatalogUrl("feature/gemini-costs-1december"),
+    ]);
+    assert(logs.some((line) => line.includes('branch "feature/gemini-costs-1december"') && line.includes("Loaded remote model catalog")));
+});
+
+// Catches security regressions where arbitrary URLs, path traversal, or query strings in modelCatalogBranch escape the fixed GitHub repo.
+for (const invalidBranch of [
+    "https://evil.example/models.json",
+    "../other-owner/repo/main",
+    "main?token=secret",
+    "main#fragment",
+    "main branch",
+    "/main",
+    "main/",
+    "feature//test",
+    "refs/heads/main.lock",
+]) {
+    test(`rejects invalid modelCatalogBranch (${JSON.stringify(invalidBranch)}) without network calls and falls back to bundled`, async () => {
+        configuredBranch = invalidBranch;
+        let fetchCount = 0;
+        const resolver = new ModelCatalogResolver(context, {
+            fetchFn: async () => {
+                fetchCount++;
+                return new Response(JSON.stringify(makeRemoteCatalog()), { status: 200 });
+            },
+        });
+
+        const catalog = await resolver.getEffectiveCatalog();
+        const source = await resolver.getActiveSource();
+        assert.equal(fetchCount, 0);
+        assert.deepEqual(catalog, bundled);
+        assert.equal(source, "bundled");
+        assert(logs.some((line) => line.includes("Invalid remote model catalog branch") && line.includes("Falling back to bundled models.json")));
+    });
+}
 
 // Catches duplicate remote downloads when status bar and discovery resolve concurrently at startup.
 test("concurrent direct catalog resolutions share a single remote fetch", async () => {
