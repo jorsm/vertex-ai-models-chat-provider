@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.7.15] — 2026-12-01
+
+### Added
+
+- Download the default `models.json` catalog remotely from `jorsm/vertex-ai-models-chat-provider` on GitHub (`https://github.com/jorsm/vertex-ai-models-chat-provider/raw/refs/heads/<branch>/src/models.json`) when no proxy, workspace, or user catalog override is active, falling back to the bundled `models.json` if the download or validation fails. Added `vertexAiChat.modelCatalogBranch` (defaults to `main`, and falls back to `main` when empty) to choose the repository branch while keeping the repository fixed. Running **Google Agent Platform: Refresh Models** or changing `vertexAiChat.modelCatalogBranch` invalidates the cache and re-fetches the remote catalog.
+
+### Changed
+
+- Update Gemini 4 Carbon and Gemini 4 Argon estimated pricing to the standard global rates ($4 input, $20 output, and $0.20 cache read per million tokens) after promotional pricing ended on November 30, 2026.
+
 ## [0.7.14] — 2026-11-20
 
 ### Added

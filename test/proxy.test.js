@@ -221,7 +221,7 @@ test("only user settings select a credential destination; workspace override is 
     class Dispatcher extends VertexChatModelDispatcher {
         registerProviders() {}
     }
-    const d = new Dispatcher("", {}, { onAuthUpdated() {}, clearProxyToken() {} }, { setProxyCatalog() {} });
+    const d = new Dispatcher("", {}, { onAuthUpdated() {}, clearProxyToken() {} }, { setProxyCatalog() {}, invalidateCache() {} });
     inspections.proxyUrl = { workspaceValue: "https://evil.test" };
     assert.equal(d.getProxyUrl(), "");
     inspections.proxyUrl.globalValue = "https://trusted.test";
@@ -624,6 +624,7 @@ function harness(models, authOverrides = {}) {
         setProxyCatalog(value) {
             proxyCatalog = value;
         },
+        invalidateCache() {},
         getEffectiveCatalog: async () => proxyCatalog ?? { candidateModels: models, regionPriority: ["forbidden-client-region"] },
     };
     const dispatcher = new Dispatcher("user-project", { recordUsage: async (...args) => records.push(args) }, auth, resolver);
@@ -836,7 +837,7 @@ test("a stale label refresh cannot overwrite a newer resolved client identity", 
             clearProxyToken() {},
             getIdentity: () => (++identityCalls === 1 ? first.promise : latest.promise),
         },
-        { setProxyCatalog() {} },
+        { setProxyCatalog() {}, invalidateCache() {} },
     );
     const applied = [];
     dispatcher.activeProviders.set("google", { setLabels: (labels) => applied.push(labels) });

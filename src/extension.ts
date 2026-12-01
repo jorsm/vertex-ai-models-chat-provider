@@ -231,6 +231,16 @@ export async function activate(context: vscode.ExtensionContext) {
 
                 await provider.updateLabels();
                 await runDiscovery(provider, authManager);
+            } else if (e.affectsConfiguration("vertexAiChat.modelCatalogBranch")) {
+                catalogResolver.invalidateCache();
+                if (!provider.getProxyUrl()) {
+                    if (lastProjectId) {
+                        provider.resetConnection();
+                        await runDiscovery(provider, authManager);
+                    } else {
+                        await costStatusBar.updateStatusBar();
+                    }
+                }
             }
             if (e.affectsConfiguration("vertexAiChat.enableUserLabel") || e.affectsConfiguration("vertexAiChat.enableProjectLabel")) {
                 await provider.updateLabels();

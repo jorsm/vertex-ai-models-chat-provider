@@ -3,7 +3,7 @@
     "displayName": "Google Agent Platform for Copilot Chat (Vertex AI Models Chat Provider)",
     "description": "Native Gemini, Claude, and Grok models, powered by Google Agent Platform (Vertex AI) for Copilot Chat",
     "publisher": "jorsm",
-    "version": "0.7.14",
+    "version": "0.7.15",
     "icon": "images/logo.png",
     "repository": {
         "type": "git",
@@ -140,6 +140,12 @@
                     "maximum": 2147483,
                     "order": 15,
                     "description": "Maximum time in seconds for each direct model endpoint's discovery attempts and retry delays, after it leaves the queue. In proxy mode, limits the catalog HTTP request and response reading after authentication; the token wait has a separate budget derived from the gcloud command timeout. Unresponsive direct endpoints are skipped; rate-limited endpoints remain available. Applies to the next discovery; run Refresh Models after changing this setting."
+                },
+                "vertexAiChat.modelCatalogBranch": {
+                    "type": "string",
+                    "default": "main",
+                    "order": 16,
+                    "description": "Branch of jorsm/vertex-ai-models-chat-provider from which to download the default models.json catalog in direct mode. When empty, defaults to \"main\". Ignored when a proxy, workspace (.vscode/models.json), or user models.json override is active."
                 },
                 "vertexAiChat.gcloudCommandTimeoutSeconds": {
                     "type": "integer",
