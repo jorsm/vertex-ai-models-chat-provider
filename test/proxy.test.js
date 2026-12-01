@@ -624,6 +624,7 @@ function harness(models, authOverrides = {}) {
         setProxyCatalog(value) {
             proxyCatalog = value;
         },
+        invalidateCache() {},
         getEffectiveCatalog: async () => proxyCatalog ?? { candidateModels: models, regionPriority: ["forbidden-client-region"] },
     };
     const dispatcher = new Dispatcher("user-project", { recordUsage: async (...args) => records.push(args) }, auth, resolver);

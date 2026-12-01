@@ -4,13 +4,31 @@ import { ModelCatalog } from "./providers/VertexModelProvider";
 import { Logger } from "./utils/Logger";
 import { parseModelCatalog } from "./ModelCatalogParser";
 
+export const REMOTE_MODEL_CATALOG_URL = "https://github.com/jorsm/vertex-ai-models-chat-provider/raw/refs/heads/main/src/models.json";
+export const REMOTE_MODEL_CATALOG_TIMEOUT_MS = 10_000;
+
+export type LocalCatalogSource = "workspace" | "user" | "remote" | "bundled";
+export type CatalogSource = LocalCatalogSource | "proxy";
+
+export interface ModelCatalogResolverOptions {
+    remoteUrl?: string;
+    remoteTimeoutMs?: number;
+    fetchFn?: typeof fetch;
+}
+
+interface ResolvedCatalog {
+    catalog: ModelCatalog;
+    source: LocalCatalogSource;
+}
+
 /**
  * Resolves the effective model catalog at runtime with precedence:
- *   Workspace (.vscode/models.json)  >  User (globalStorageUri/models.json)  >  Bundled (src/models.json)
+ *   Workspace (.vscode/models.json)  >  User (globalStorageUri/models.json)  >  Remote (GitHub main)  >  Bundled (src/models.json)
  *
- * A custom file fully *replaces* the bundled catalog (it is not merged). The bundled
- * catalog is used only as the seed template when a custom file is first created, and as
- * the final fallback when no custom file exists or a custom file fails to parse.
+ * A custom file fully *replaces* the remote and bundled catalogs (it is not merged).
+ * When no custom file is present (or it fails to parse), the resolver downloads the latest
+ * default catalog from GitHub and falls back to the bundled catalog if the download or
+ * schema validation fails.
  *
  * Both custom file paths are deterministic and covered by `contributes.jsonValidation`
  * globs in package.json, so they get full JSON schema validation + autocomplete in the editor.
@@ -18,9 +36,14 @@ import { parseModelCatalog } from "./ModelCatalogParser";
 export class ModelCatalogResolver implements vscode.Disposable {
     private readonly logger = new Logger("ModelCatalogResolver");
     private readonly userCatalogUri: vscode.Uri;
+    private readonly remoteUrl: string;
+    private readonly remoteTimeoutMs: number;
+    private readonly fetchFn: typeof fetch | undefined;
 
-    /** Cached effective catalog + its source. Invalidated by `invalidateCache()` (e.g. on file save). */
-    private cached: { catalog: ModelCatalog; source: "workspace" | "user" | "bundled" } | null = null;
+    /** Cached effective catalog + its source. Invalidated by `invalidateCache()` (e.g. on file save or Refresh Models). */
+    private cached: ResolvedCatalog | null = null;
+    private inFlightResolution: Promise<ResolvedCatalog> | undefined = undefined;
+    private cacheRevision = 0;
     private proxyCatalog: ModelCatalog | undefined;
 
     /** In proxy mode even an empty catalog is authoritative; never use a local fallback. */
@@ -31,8 +54,14 @@ export class ModelCatalogResolver implements vscode.Disposable {
     /** Suppresses repeated error popups for the same broken file until it changes. */
     private lastErroredPath: string | null = null;
 
-    constructor(private readonly context: vscode.ExtensionContext) {
+    constructor(
+        private readonly context: vscode.ExtensionContext,
+        options: ModelCatalogResolverOptions = {},
+    ) {
         this.userCatalogUri = vscode.Uri.joinPath(context.globalStorageUri, "models.json");
+        this.remoteUrl = options.remoteUrl ?? REMOTE_MODEL_CATALOG_URL;
+        this.remoteTimeoutMs = options.remoteTimeoutMs ?? REMOTE_MODEL_CATALOG_TIMEOUT_MS;
+        this.fetchFn = options.fetchFn;
     }
 
     dispose(): void {
@@ -83,7 +112,7 @@ export class ModelCatalogResolver implements vscode.Disposable {
     // ── Effective catalog resolution ──────────────────────────────────────
 
     /**
-     * Returns the effective catalog following the Workspace > User > Bundled precedence.
+     * Returns the effective catalog following the Workspace > User > Remote > Bundled precedence.
      * Results are cached until `invalidateCache()` is called. On a parse error in a custom
      * file, logs the error, shows a one-shot error message, and falls back to the next tier
      * (never throws — callers always get a usable catalog).
@@ -95,45 +124,147 @@ export class ModelCatalogResolver implements vscode.Disposable {
         if (this.cached) {
             return this.cached.catalog;
         }
+        return (await this.resolveDirectCatalog()).catalog;
+    }
 
+    /**
+     * Returns the active source, including 'proxy' for the complete server catalog.
+     */
+    async getActiveSource(): Promise<CatalogSource> {
+        if (this.proxyCatalog) {
+            return "proxy";
+        }
+        if (this.cached) {
+            return this.cached.source;
+        }
+        return (await this.resolveDirectCatalog()).source;
+    }
+
+    /** Clears the cache so the next `getEffectiveCatalog()` re-reads from disk or remote. */
+    invalidateCache(): void {
+        this.cacheRevision = (this.cacheRevision ?? 0) + 1;
+        this.cached = null;
+        this.inFlightResolution = undefined;
+    }
+
+    private async resolveDirectCatalog(): Promise<ResolvedCatalog> {
+        if (this.cached) {
+            return this.cached;
+        }
+        if (this.inFlightResolution) {
+            return this.inFlightResolution;
+        }
+
+        const revision = this.cacheRevision ?? 0;
+        const promise = this.resolveDirectCatalogImpl(revision).finally(() => {
+            if (this.inFlightResolution === promise) {
+                this.inFlightResolution = undefined;
+            }
+        });
+        this.inFlightResolution = promise;
+        return promise;
+    }
+
+    private async resolveDirectCatalogImpl(revision: number): Promise<ResolvedCatalog> {
         // 1. Workspace
         const wsUri = this.getWorkspaceCatalogUri();
         if (wsUri) {
             const parsed = await this.tryReadAndParse(wsUri, "workspace");
             if (parsed) {
-                this.cached = { catalog: parsed, source: "workspace" };
-                return parsed;
+                const resolved: ResolvedCatalog = { catalog: parsed, source: "workspace" };
+                if (revision === (this.cacheRevision ?? 0)) {
+                    this.cached = resolved;
+                }
+                return resolved;
             }
         }
 
         // 2. User
         const parsed = await this.tryReadAndParse(this.userCatalogUri, "user");
         if (parsed) {
-            this.cached = { catalog: parsed, source: "user" };
-            return parsed;
+            const resolved: ResolvedCatalog = { catalog: parsed, source: "user" };
+            if (revision === (this.cacheRevision ?? 0)) {
+                this.cached = resolved;
+            }
+            return resolved;
         }
 
-        // 3. Bundled fallback
-        this.cached = { catalog: bundledCatalog as ModelCatalog, source: "bundled" };
-        return this.cached.catalog;
+        // 3. Remote (GitHub main)
+        const remoteCatalog = await this.tryFetchRemoteCatalog();
+        if (remoteCatalog) {
+            const resolved: ResolvedCatalog = { catalog: remoteCatalog, source: "remote" };
+            if (revision === (this.cacheRevision ?? 0)) {
+                this.cached = resolved;
+            }
+            return resolved;
+        }
+
+        // 4. Bundled fallback
+        const fallback = bundledCatalog as ModelCatalog;
+        this.logger.log(`📦 Using bundled models.json fallback (${fallback.candidateModels.length} candidate model(s)).`);
+        const resolved: ResolvedCatalog = { catalog: fallback, source: "bundled" };
+        if (revision === (this.cacheRevision ?? 0)) {
+            this.cached = resolved;
+        }
+        return resolved;
     }
 
-    /**
-     * Returns the active source, including 'proxy' for the complete server catalog.
-     */
-    async getActiveSource(): Promise<"workspace" | "user" | "bundled" | "proxy"> {
-        if (this.proxyCatalog) {
-            return "proxy";
-        }
-        if (!this.cached) {
-            await this.getEffectiveCatalog();
-        }
-        return this.cached!.source;
-    }
+    private async tryFetchRemoteCatalog(): Promise<ModelCatalog | null> {
+        const remoteUrl = this.remoteUrl ?? REMOTE_MODEL_CATALOG_URL;
+        const timeoutMs = this.remoteTimeoutMs ?? REMOTE_MODEL_CATALOG_TIMEOUT_MS;
+        const fetchFn = this.fetchFn ?? globalThis.fetch;
 
-    /** Clears the cache so the next `getEffectiveCatalog()` re-reads from disk. */
-    invalidateCache(): void {
-        this.cached = null;
+        if (typeof fetchFn !== "function") {
+            this.logger.log(`⚠️ Remote model catalog download unavailable from ${remoteUrl}: fetch is not available. Falling back to bundled models.json.`);
+            return null;
+        }
+
+        const startedAt = Date.now();
+        this.logger.log(`🌐 Downloading remote model catalog from ${remoteUrl} (timeout ${timeoutMs}ms)…`);
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let raw: string;
+        try {
+            const response = await fetchFn(remoteUrl, {
+                method: "GET",
+                headers: { Accept: "application/json" },
+                redirect: "follow",
+                signal: controller.signal,
+            });
+            if (!response.ok) {
+                const statusDetail = response.statusText ? `${response.status} ${response.statusText}` : `${response.status}`;
+                this.logger.log(`⚠️ Remote model catalog download failed from ${remoteUrl} (HTTP ${statusDetail}). Falling back to bundled models.json.`);
+                return null;
+            }
+            raw = await response.text();
+        } catch (error: unknown) {
+            const detail = controller.signal.aborted ? `timed out after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error);
+            this.logger.log(`⚠️ Remote model catalog download failed from ${remoteUrl}: ${detail}. Falling back to bundled models.json.`);
+            return null;
+        } finally {
+            clearTimeout(timer);
+        }
+
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(raw);
+        } catch (error: unknown) {
+            const detail = error instanceof Error ? error.message : String(error);
+            this.logger.log(`⚠️ Remote model catalog from ${remoteUrl} returned invalid JSON: ${detail}. Falling back to bundled models.json.`);
+            return null;
+        }
+
+        try {
+            const catalog = parseModelCatalog(parsed);
+            const elapsedMs = Date.now() - startedAt;
+            this.logger.log(`✅ Loaded remote model catalog from ${remoteUrl} (${catalog.candidateModels.length} candidate model(s)) in ${elapsedMs}ms.`);
+            return catalog;
+        } catch (error: unknown) {
+            const detail = error instanceof Error ? error.message : String(error);
+            this.logger.log(`⚠️ Remote model catalog from ${remoteUrl} failed schema validation: ${detail}. Falling back to bundled models.json.`);
+            return null;
+        }
     }
 
     // ── Internals ─────────────────────────────────────────────────────────

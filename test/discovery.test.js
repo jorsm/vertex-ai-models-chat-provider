@@ -74,7 +74,7 @@ function harness(models, regions = ["global"]) {
     class Dispatcher extends VertexChatModelDispatcher {
         registerProviders() {}
     }
-    const catalog = { setProxyCatalog() {}, getEffectiveCatalog: async () => ({ candidateModels: models, regionPriority: regions }) };
+    const catalog = { setProxyCatalog() {}, invalidateCache() {}, getEffectiveCatalog: async () => ({ candidateModels: models, regionPriority: regions }) };
     const auth = { onAuthUpdated() {}, clearProxyToken() {}, getResolvedAuthOptions: async () => undefined };
     const dispatcher = new Dispatcher("test-project", {}, auth, catalog);
     dispatcher.discoveryStartDelayMs = () => 0;

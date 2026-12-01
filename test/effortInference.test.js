@@ -88,7 +88,7 @@ function harness(catalogModels = models) {
         "test-project",
         { recordUsage: async (...args) => records.push(args) },
         { onAuthUpdated() {}, clearProxyToken() {}, getResolvedAuthOptions: async () => undefined },
-        { setProxyCatalog() {}, getEffectiveCatalog: async () => ({ candidateModels: catalogModels, regionPriority: ["global"] }) },
+        { setProxyCatalog() {}, invalidateCache() {}, getEffectiveCatalog: async () => ({ candidateModels: catalogModels, regionPriority: ["global"] }) },
     );
     d.availableModels = catalogModels;
     d.discoveryDone = true;

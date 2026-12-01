@@ -217,6 +217,7 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
         this.directDiscoveryController = undefined;
         this.authManager.clearProxyToken();
         this._discoveryPromise = null;
+        this.catalogResolver.invalidateCache();
         this.catalogResolver.setProxyCatalog(this.getProxyUrl() ? { candidateModels: [], regionPriority: [] } : undefined);
         this.clearModels("reset");
         this.discoveryDone = false;

@@ -24,7 +24,7 @@ exports.run = async () => {
             "fixture-project",
             { recordUsage: async (...args) => records.push(args) },
             { onAuthUpdated: () => new vscode.Disposable(() => {}), clearProxyToken() {}, getResolvedAuthOptions: async () => undefined },
-            { setProxyCatalog() {}, getEffectiveCatalog: async () => ({ candidateModels: models, regionPriority: ["global"] }) },
+            { setProxyCatalog() {}, invalidateCache() {}, getEffectiveCatalog: async () => ({ candidateModels: models, regionPriority: ["global"] }) },
         );
         d.availableModels = models;
         d.discoveryDone = true;
