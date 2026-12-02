@@ -296,6 +296,7 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
                 this.logger.log(`❌ Proxy model discovery failed after ${elapsedMs}ms: ${error?.message || error}`);
                 if (revision === this.connectionRevision) {
                     this.clearModels();
+                    this.clearRejectedProxyToken(error);
                 }
                 throw error;
             }
@@ -918,8 +919,18 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
                 // A refused request is still billed.
                 await this.recordUsage(modelId, e.result, spec);
             }
+            if (revision === this.connectionRevision) {
+                this.clearRejectedProxyToken(e);
+            }
             this.logger.error(`  ❌ provideLanguageModelChatResponse error`, e);
             throw e;
+        }
+    }
+
+    /** Clears the cached proxy ID token after the proxy rejects it, so the next request asks gcloud for the current login. */
+    private clearRejectedProxyToken(error: unknown): void {
+        if (error instanceof GatewayError && error.status === 401) {
+            this.authManager.clearProxyToken();
         }
     }
 

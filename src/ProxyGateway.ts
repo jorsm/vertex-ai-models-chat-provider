@@ -49,7 +49,7 @@ export function normalizeGatewayError(error: any): GatewayError {
     }
     let message = detail?.message || error?.message || "Proxy request failed.";
     if (status === 401) {
-        return new GatewayError("The proxy rejected your Google ID token. Run 'gcloud auth login' with your personal account, then Refresh Models.", status, code, cause);
+        return new GatewayError("The proxy rejected your Google ID token. Run 'gcloud auth login' with your personal account, then try again.", status, code, cause);
     }
     if (causeDetail && !message.includes(causeDetail)) {
         message += ` (cause: ${causeDetail})`;
