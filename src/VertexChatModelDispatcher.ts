@@ -296,6 +296,10 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
                 this.logger.log(`❌ Proxy model discovery failed after ${elapsedMs}ms: ${error?.message || error}`);
                 if (revision === this.connectionRevision) {
                     this.clearModels();
+                    if (error instanceof GatewayError && error.status === 401) {
+                        // The proxy rejected the cached ID token; the next discovery asks gcloud for the current login.
+                        this.authManager.clearProxyToken();
+                    }
                 }
                 throw error;
             }

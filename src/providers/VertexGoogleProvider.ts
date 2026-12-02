@@ -150,6 +150,7 @@ export class VertexGoogleProvider implements VertexModelProvider {
         const config = effort ? { thinkingConfig: { thinkingLevel: effort.toUpperCase() } } : undefined;
         const gateway = this.gateway;
         const cancellation = requestCancellation(token, gateway?.signal);
+        let client: any;
         this.logger.log(`▶ Google provideLanguageModelChatResponse called — requested: ${modelId} -> executed: ${actualId}, msgs: ${messages.length}`);
 
         const requestLabels = labels || this.labels;
@@ -189,7 +190,7 @@ export class VertexGoogleProvider implements VertexModelProvider {
                 generationConfig.labels = requestLabels;
             }
 
-            const client = await this.getClient();
+            client = await this.getClient();
             if (cancellation.signal.aborted) {
                 throw new vscode.CancellationError();
             }
@@ -254,7 +255,7 @@ export class VertexGoogleProvider implements VertexModelProvider {
                 throw normalized;
             }
             this.logger.log(`  ❌ Google provideLanguageModelChatResponse error: ${e}`);
-            if (isAuthError(e)) {
+            if (isAuthError(e) && client !== undefined && this.client === client) {
                 // The SDK client keeps the credentials it loaded; drop it so the next request reads a new login.
                 this.client = undefined;
             }
