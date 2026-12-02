@@ -51,8 +51,7 @@ export class VertexAnthropicProvider implements VertexModelProvider {
 
     /** Builds an SDK client from the current options; a direct client loads its credentials anew. */
     private createClient(): AnthropicVertex {
-        const gateway = this.gateway,
-            authOptions = this.authOptions;
+        const { gateway, authOptions } = this;
         return new AnthropicVertex({
             projectId: this.projectId,
             region: this.region,

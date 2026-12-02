@@ -255,7 +255,7 @@ export class VertexGoogleProvider implements VertexModelProvider {
                 throw normalized;
             }
             this.logger.log(`  ❌ Google provideLanguageModelChatResponse error: ${e}`);
-            if (isAuthError(e) && client !== undefined && this.client === client) {
+            if (isAuthError(e) && this.client === client) {
                 // The SDK client keeps the credentials it loaded; drop it so the next request reads a new login.
                 this.client = undefined;
             }

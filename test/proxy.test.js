@@ -1282,6 +1282,47 @@ const claudeAnswer = [
     claudeEvent({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } }),
     claudeEvent({ type: "message_stop" }),
 ];
+/**
+ * Puts the dispatcher behind a proxy that rejects every ID token except the one
+ * from the new login, with the real token cache and a fake gcloud. `checked`
+ * selects the URLs whose token is checked and recorded.
+ */
+function rejectingProxy(t, accepted, checked = () => true) {
+    inspections.proxyUrl = { globalValue: "https://gateway.test" };
+    const auth = new AuthManager({});
+    const h = harness([], { getProxyIdToken: () => auth.getProxyIdToken(), clearProxyToken: () => auth.clearProxyToken() });
+    const oldToken = jwt({ sub: "old-login" }),
+        newToken = jwt({ sub: "new-login" });
+    commandResult = oldToken;
+    const authorizations = [];
+    const originalFetch = global.fetch;
+    global.fetch = async (url, init) => {
+        if (checked(String(url))) {
+            const authorization = new Headers(init.headers).get("authorization");
+            authorizations.push(authorization);
+            if (authorization !== `Bearer ${newToken}`) {
+                return Response.json({ error: { code: 401, message: "Invalid ID token.", status: "UNAUTHENTICATED" } }, { status: 401 });
+            }
+        }
+        return accepted(String(url));
+    };
+    t.after(() => {
+        global.fetch = originalFetch;
+    });
+    return {
+        h,
+        authorizations,
+        tokens: [
+            `Bearer ${oldToken}`,
+            `Bearer ${newToken}`,
+        ],
+        login: () => {
+            commandResult = newToken;
+        },
+    };
+}
+const isDiscovery = (url) => url.endsWith("/discovery");
+const proxyCatalog = (id, vendor) => Response.json({ candidateModels: [model(id, vendor)], regionPriority: ["europe-west8"] });
 const credentialVendors = {
     google: { id: "gemini-test", create: () => new VertexGoogleProvider(), answer: geminiAnswer },
     anthropic: { id: "claude-test", create: () => new VertexAnthropicProvider(), answer: claudeAnswer },
@@ -1313,68 +1354,26 @@ for (const [
     });
     // Catches a proxy ID token kept in cache after the proxy rejected it, so a new gcloud login only works after Refresh Models.
     test(`${vendor} proxy request after a rejected ID token asks gcloud for the current login without Refresh Models`, async (t) => {
-        inspections.proxyUrl = { globalValue: "https://gateway.test" };
-        const auth = new AuthManager({});
-        const h = harness([], { getProxyIdToken: () => auth.getProxyIdToken(), clearProxyToken: () => auth.clearProxyToken() });
-        h.dispatcher.activeProviders.set(vendor, create());
-        const oldToken = jwt({ sub: "old-login" }),
-            newToken = jwt({ sub: "new-login" });
-        commandResult = oldToken;
-        const originalFetch = global.fetch;
-        const inference = [];
-        global.fetch = async (url, init) => {
-            if (String(url).endsWith("/discovery")) {
-                return Response.json({ candidateModels: [model(id, vendor)], regionPriority: ["europe-west8"] });
-            }
-            const authorization = new Headers(init.headers).get("authorization");
-            inference.push(authorization);
-            if (authorization !== `Bearer ${newToken}`) {
-                return Response.json({ error: { code: 401, message: "Invalid ID token.", status: "UNAUTHENTICATED" } }, { status: 401 });
-            }
-            return new Response(new Blob(answer).stream(), { headers: { "Content-Type": "text/event-stream" } });
-        };
-        t.after(() => {
-            global.fetch = originalFetch;
-        });
-        await assert.rejects(h.dispatcher.infer(id, userMessage(), { tools: [] }, { report() {} }, cancellation().token), (error) => error instanceof GatewayError && error.status === 401);
-        assert.deepEqual(inference, [`Bearer ${oldToken}`]);
-        commandResult = newToken;
-        await h.dispatcher.infer(id, userMessage(), { tools: [] }, { report() {} }, cancellation().token);
-        assert.deepEqual(inference, [
-            `Bearer ${oldToken}`,
-            `Bearer ${newToken}`,
-        ]);
+        const proxy = rejectingProxy(
+            t,
+            (url) => (isDiscovery(url) ? proxyCatalog(id, vendor) : new Response(new Blob(answer).stream(), { headers: { "Content-Type": "text/event-stream" } })),
+            (url) => !isDiscovery(url),
+        );
+        proxy.h.dispatcher.activeProviders.set(vendor, create());
+        await assert.rejects(proxy.h.dispatcher.infer(id, userMessage(), { tools: [] }, { report() {} }, cancellation().token), (error) => error instanceof GatewayError && error.status === 401);
+        proxy.login();
+        await proxy.h.dispatcher.infer(id, userMessage(), { tools: [] }, { report() {} }, cancellation().token);
+        assert.deepEqual(proxy.authorizations, proxy.tokens);
     });
 }
 // Catches a rejected ID token kept in cache after proxy discovery fails, so the automatic rediscovery sends it again.
 test("proxy discovery after a rejected ID token asks gcloud for the current login on the next request", async (t) => {
-    inspections.proxyUrl = { globalValue: "https://gateway.test" };
-    const auth = new AuthManager({});
-    const h = harness([], { getProxyIdToken: () => auth.getProxyIdToken(), clearProxyToken: () => auth.clearProxyToken() });
-    const oldToken = jwt({ sub: "old-login" }),
-        newToken = jwt({ sub: "new-login" });
-    commandResult = oldToken;
-    const originalFetch = global.fetch;
-    const discovery = [];
-    global.fetch = async (url, init) => {
-        const authorization = new Headers(init.headers).get("authorization");
-        discovery.push(authorization);
-        if (authorization !== `Bearer ${newToken}`) {
-            return Response.json({ error: { code: 401, message: "Invalid ID token." } }, { status: 401 });
-        }
-        return Response.json({ candidateModels: [model("gemini-test")], regionPriority: ["europe-west8"] });
-    };
-    t.after(() => {
-        global.fetch = originalFetch;
-    });
-    await assert.rejects(h.dispatcher.discoverModelsAndRegion(), (error) => error instanceof GatewayError && error.status === 401);
-    commandResult = newToken;
-    await h.dispatcher.infer("gemini-test", userMessage(), { tools: [] }, { report() {} }, cancellation().token);
-    assert.deepEqual(discovery, [
-        `Bearer ${oldToken}`,
-        `Bearer ${newToken}`,
-    ]);
-    assert.equal(h.calls.filter((c) => c[0] === "infer").length, 1);
+    const proxy = rejectingProxy(t, () => proxyCatalog("gemini-test"));
+    await assert.rejects(proxy.h.dispatcher.discoverModelsAndRegion(), (error) => error instanceof GatewayError && error.status === 401);
+    proxy.login();
+    await proxy.h.dispatcher.infer("gemini-test", userMessage(), { tools: [] }, { report() {} }, cancellation().token);
+    assert.deepEqual(proxy.authorizations, proxy.tokens);
+    assert.equal(proxy.h.calls.filter((c) => c[0] === "infer").length, 1);
 });
 test("Gemini cancellation during streaming aborts the actual SDK transport without retry", async (t) => {
     const gate = deferred();
