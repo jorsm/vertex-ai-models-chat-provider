@@ -3,7 +3,7 @@ import { GoogleAuth } from "google-auth-library";
 import * as vscode from "vscode";
 import { Logger } from "../utils/Logger";
 import { DISCOVERY_PROBE_TIMEOUT_MS, DiscoveryProbeOptions, getDiscoveryRetryableError } from "../utils/discovery";
-import { checkAuthError, withRetry } from "../utils/retry";
+import { checkAuthError, isAuthError, withRetry } from "../utils/retry";
 import { estimateTokens } from "../utils/tokens";
 import { ClaudeThinkingReplayCache, claudeEffortConfig } from "./anthropic/ClaudeThinking";
 import { mapClaudeMessages, mapClaudeTools, logClaudeMessages } from "./anthropic/ClaudeMessages";
@@ -32,6 +32,7 @@ export class VertexAnthropicProvider implements VertexModelProvider {
     /** Signed tool turns retained until eviction or the next initialization. */
     private thinkingReplayCache = new ClaudeThinkingReplayCache();
     private gateway: ProxyGateway | undefined;
+    private authOptions?: any;
 
     /**
      * Configures the SDK transport and starts a fresh signed-turn cache.
@@ -42,9 +43,17 @@ export class VertexAnthropicProvider implements VertexModelProvider {
     initialize(projectId: string, region: string, authOptions?: any, gateway?: ProxyGateway): void {
         this.projectId = projectId;
         this.region = region;
+        this.authOptions = authOptions;
         this.gateway = gateway;
         this.thinkingReplayCache = new ClaudeThinkingReplayCache();
-        this.client = new AnthropicVertex({
+        this.client = this.createClient();
+    }
+
+    /** Builds an SDK client from the current options; a direct client loads its credentials anew. */
+    private createClient(): AnthropicVertex {
+        const gateway = this.gateway,
+            authOptions = this.authOptions;
+        return new AnthropicVertex({
             projectId: this.projectId,
             region: this.region,
             ...(gateway
@@ -227,6 +236,10 @@ export class VertexAnthropicProvider implements VertexModelProvider {
                 throw normalized;
             }
             this.logger.log(`  ❌ Anthropic provideLanguageModelChatResponse error: ${e}`);
+            if (isAuthError(e) && this.client === client) {
+                // The SDK client keeps the credentials it loaded; replace it so the next request reads a new login.
+                this.client = this.createClient();
+            }
             checkAuthError(e);
             throw e;
         } finally {

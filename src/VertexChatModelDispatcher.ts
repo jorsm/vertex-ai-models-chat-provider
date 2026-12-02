@@ -918,6 +918,10 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
                 // A refused request is still billed.
                 await this.recordUsage(modelId, e.result, spec);
             }
+            if (e instanceof GatewayError && e.status === 401 && revision === this.connectionRevision) {
+                // The proxy rejected the cached ID token; the next request asks gcloud for the current login.
+                this.authManager.clearProxyToken();
+            }
             this.logger.error(`  ❌ provideLanguageModelChatResponse error`, e);
             throw e;
         }

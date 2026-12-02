@@ -1232,6 +1232,120 @@ for (const transport of [
             ["partial"],
         );
     });
+/**
+ * Points ADC at a user-login file whose refresh token Google rejects with a
+ * reauthentication demand until `login()` replaces it, like a Workspace session
+ * that expired overnight followed by `gcloud auth application-default login`.
+ */
+function expiringAdcLogin(t) {
+    const fs = require("node:fs"),
+        os = require("node:os"),
+        path = require("node:path");
+    const { Gaxios } = require("gaxios");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adc-"));
+    const file = path.join(dir, "application_default_credentials.json");
+    const write = (refreshToken) => fs.writeFileSync(file, JSON.stringify({ type: "authorized_user", client_id: "client", client_secret: "secret", refresh_token: refreshToken }));
+    write("expired-login");
+    const previousCredentials = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = file;
+    const refreshTokens = [];
+    const originalRequest = Gaxios.prototype.request;
+    // google-auth-library refreshes tokens through gaxios, not the global fetch the SDKs use.
+    Gaxios.prototype.request = function (options = {}) {
+        return originalRequest.call(this, {
+            ...options,
+            fetchImplementation: async (url, init) => {
+                assert.match(String(url), /^https:\/\/oauth2\.googleapis\.com\/token/);
+                const refreshToken = new URLSearchParams(String(init.body)).get("refresh_token");
+                refreshTokens.push(refreshToken);
+                if (refreshToken === "expired-login") {
+                    return Response.json({ error: "invalid_grant", error_description: "reauth related error (invalid_rapt)", error_subtype: "invalid_rapt" }, { status: 400 });
+                }
+                return Response.json({ access_token: `access-for-${refreshToken}`, expires_in: 3600, token_type: "Bearer" });
+            },
+        });
+    };
+    t.after(() => {
+        Gaxios.prototype.request = originalRequest;
+        if (previousCredentials === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+        else process.env.GOOGLE_APPLICATION_CREDENTIALS = previousCredentials;
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    return { login: () => write("new-login"), refreshTokens };
+}
+const geminiAnswer = [geminiEvent({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] } }], usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1 } })];
+const claudeAnswer = [
+    claudeEvent({ type: "message_start", message: { id: "msg", role: "assistant", content: [], usage: { input_tokens: 3, output_tokens: 0 } } }),
+    claudeEvent({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+    claudeEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } }),
+    claudeEvent({ type: "content_block_stop", index: 0 }),
+    claudeEvent({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } }),
+    claudeEvent({ type: "message_stop" }),
+];
+const credentialVendors = {
+    google: { id: "gemini-test", create: () => new VertexGoogleProvider(), answer: geminiAnswer },
+    anthropic: { id: "claude-test", create: () => new VertexAnthropicProvider(), answer: claudeAnswer },
+};
+for (const [
+    vendor,
+    { id, create, answer },
+] of Object.entries(credentialVendors)) {
+    // Catches a client that keeps the credentials it loaded at startup, so a new login only works after Refresh Models.
+    test(`${vendor} direct request after an expired login uses the new ADC login without Refresh Models`, async (t) => {
+        const adc = expiringAdcLogin(t);
+        const requests = streamingFetch(t, answer);
+        const provider = create();
+        provider.initialize("p", "global");
+        const run = () => provider.provideLanguageModelChatResponse(id, userMessage(), { tools: [] }, { report() {} }, cancellation().token, {}, model(id, vendor));
+        await assert.rejects(run(), (error) => {
+            assert.equal(error.name, "VertexAuthenticationError");
+            assert.match(error.message, /requires you to sign in again/);
+            assert.match(error.message, /gcloud auth application-default login/);
+            return true;
+        });
+        assert.equal(requests.filter((r) => r.url.includes(id)).length, 0);
+        adc.login();
+        await run();
+        const inference = requests.filter((r) => r.url.includes(id));
+        assert.equal(inference.length, 1);
+        assert.equal(new Headers(inference[0].init.headers).get("authorization"), "Bearer access-for-new-login");
+        assert.equal(adc.refreshTokens.at(-1), "new-login");
+    });
+    // Catches a proxy ID token kept in cache after the proxy rejected it, so a new gcloud login only works after Refresh Models.
+    test(`${vendor} proxy request after a rejected ID token asks gcloud for the current login without Refresh Models`, async (t) => {
+        inspections.proxyUrl = { globalValue: "https://gateway.test" };
+        const auth = new AuthManager({});
+        const h = harness([], { getProxyIdToken: () => auth.getProxyIdToken(), clearProxyToken: () => auth.clearProxyToken() });
+        h.dispatcher.activeProviders.set(vendor, create());
+        const oldToken = jwt({ sub: "old-login" }),
+            newToken = jwt({ sub: "new-login" });
+        commandResult = oldToken;
+        const originalFetch = global.fetch;
+        const inference = [];
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith("/discovery")) {
+                return Response.json({ candidateModels: [model(id, vendor)], regionPriority: ["europe-west8"] });
+            }
+            const authorization = new Headers(init.headers).get("authorization");
+            inference.push(authorization);
+            if (authorization !== `Bearer ${newToken}`) {
+                return Response.json({ error: { code: 401, message: "Invalid ID token.", status: "UNAUTHENTICATED" } }, { status: 401 });
+            }
+            return new Response(new Blob(answer).stream(), { headers: { "Content-Type": "text/event-stream" } });
+        };
+        t.after(() => {
+            global.fetch = originalFetch;
+        });
+        await assert.rejects(h.dispatcher.infer(id, userMessage(), { tools: [] }, { report() {} }, cancellation().token), (error) => error instanceof GatewayError && error.status === 401);
+        assert.deepEqual(inference, [`Bearer ${oldToken}`]);
+        commandResult = newToken;
+        await h.dispatcher.infer(id, userMessage(), { tools: [] }, { report() {} }, cancellation().token);
+        assert.deepEqual(inference, [
+            `Bearer ${oldToken}`,
+            `Bearer ${newToken}`,
+        ]);
+    });
+}
 test("Gemini cancellation during streaming aborts the actual SDK transport without retry", async (t) => {
     const gate = deferred();
     const requests = streamingFetch(
