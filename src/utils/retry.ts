@@ -325,16 +325,43 @@ export function isRetryableError(e: any): boolean {
 }
 
 /**
+ * Reports whether Google rejected the direct credentials (expired login, revoked
+ * or missing credentials, HTTP 401).
+ *
+ * @remarks Also reads the error's cause: the Claude SDK reports a failed token
+ * refresh as a generic connection error whose cause holds the OAuth response.
+ */
+export function isAuthError(e: any): boolean {
+    return authErrorMessage(e) !== undefined;
+}
+
+/** Returns the lowercase message of the error, or of its cause, that shows a credential rejection. */
+function authErrorMessage(e: any, depth = 0): string | undefined {
+    if (!e || depth > 2) {
+        return undefined;
+    }
+    const msg = String(e.message || e).toLowerCase();
+    if (msg.includes("invalid_grant") || msg.includes("invalid_rapt") || msg.includes("could not load the default credentials") || msg.includes("reauth related error") || e.status === 401 || e.code === 401) {
+        return msg;
+    }
+    return authErrorMessage(e.cause, depth + 1);
+}
+
+/**
  * Checks if an error is authentication-related (e.g. invalid ADC credentials)
  * and if so, throws a user-friendly error instructing them to re-authenticate.
+ *
+ * @remarks A reauthentication demand (`invalid_rapt`) means the login is still
+ * valid in form but Google requires the user to sign in again, typically
+ * because of a Google Workspace session-length policy.
  */
 export function checkAuthError(e: any): void {
-    if (!e) {
+    const msg = authErrorMessage(e);
+    if (msg === undefined) {
         return;
     }
-
-    const msg = (e.message || e.toString()).toLowerCase();
-    if (msg.includes("invalid_grant") || msg.includes("invalid_rapt") || msg.includes("could not load the default credentials") || msg.includes("reauth related error") || e.status === 401 || e.code === 401) {
-        throw new VertexAuthenticationError("Google Cloud credentials have expired or are invalid. Please check your Project ID and Service Account permissions, or run 'gcloud auth application-default login' in your terminal.");
+    if (msg.includes("invalid_rapt") || msg.includes("reauth related error")) {
+        throw new VertexAuthenticationError("Your Google Cloud login has expired and Google requires you to sign in again, usually because of your organization's session length policy. Run 'gcloud auth application-default login' in a terminal to sign in again.");
     }
+    throw new VertexAuthenticationError("Google Cloud credentials have expired or are invalid. Please check your Project ID and Service Account permissions, or run 'gcloud auth application-default login' in your terminal.");
 }

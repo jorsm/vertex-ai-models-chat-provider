@@ -98,6 +98,11 @@ An open item has an empty box. The PR that fixes an item ticks its box and adds 
     - Target: a refusal fails the request with an error that names the category and explanation, on both transports, and the billed usage is still recorded.
     - Fixed: the provider throws a `ModelRefusalError` that carries the request's usage, and the dispatcher records that usage before rethrowing. The error bypasses gateway normalization, so both transports show the same message. The error message shows the explanation to the user, while its stack, which the loggers print, carries only the category. A refused turn is not kept for thinking replay. Tested with the Anthropic SDK against a fake `fetch` on the direct and proxy transports, and through the dispatcher for usage recording.
 
+- [x] **B14. A new Google login is ignored until Refresh Models.**
+    - Evidence: the Gemini and Claude SDK clients keep the credentials they loaded when the provider was initialized (`VertexGoogleProvider.getClient`, `VertexAnthropicProvider.initialize`), and the proxy ID token stays cached until its expiry even after the proxy rejects it (`ProxyAuth.getProxyIdToken`). After an expired login (for example a Google Workspace session-length policy, reported in issue #40), running `gcloud auth application-default login` or `gcloud auth login` left every request failing until Refresh Models or a reload. The Claude SDK also reports a failed token refresh as a connection error with the OAuth response in its cause, so direct Claude never showed the authentication message.
+    - Target: after Google or the proxy rejects the credentials, the next request reads the current login, on both transports. The login itself is still the user's to redo.
+    - Fixed: a direct authentication failure drops the Gemini client and rebuilds the Claude client; a proxy 401, in inference or discovery, clears the cached ID token. Auth detection reads the error's cause, and a reauthentication demand (`invalid_rapt`) gets a message saying the login expired. Grok already built a client per request. Tested with the Gemini and Claude SDKs against a fake token endpoint (direct) and a fake proxy with the real token cache (proxy).
+
 ### Structural follow-up
 
 - [ ] **B10. `VertexChatModelDispatcher.ts` owns too much.**

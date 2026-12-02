@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { Logger } from "../utils/Logger";
 import { DISCOVERY_PROBE_TIMEOUT_MS, DiscoveryProbeOptions, getDiscoveryRetryableError } from "../utils/discovery";
-import { checkAuthError, withRetry } from "../utils/retry";
+import { checkAuthError, isAuthError, withRetry } from "../utils/retry";
 import { resolveCatalogModel, type ResolvedModelRequest } from "../effort/Effort";
 import { estimateTokens } from "../utils/tokens";
 import { ChatInferenceResult, ModelSpec, VertexModelProvider } from "./VertexModelProvider";
@@ -18,6 +18,8 @@ import { VertexToolSchema } from "./google/VertexToolSchema";
  * History mapping, stream interpretation, and schema filtering are delegated to
  * {@link GeminiMessages}, {@link processGeminiStream}, and {@link VertexToolSchema}.
  * Provider reinitialization clears signature caches and discards the lazy SDK client.
+ * A direct authentication failure also discards the client, so the next request
+ * loads the current credentials.
  */
 export class VertexGoogleProvider implements VertexModelProvider {
     vendor = "google";
@@ -148,6 +150,7 @@ export class VertexGoogleProvider implements VertexModelProvider {
         const config = effort ? { thinkingConfig: { thinkingLevel: effort.toUpperCase() } } : undefined;
         const gateway = this.gateway;
         const cancellation = requestCancellation(token, gateway?.signal);
+        let client: any;
         this.logger.log(`▶ Google provideLanguageModelChatResponse called — requested: ${modelId} -> executed: ${actualId}, msgs: ${messages.length}`);
 
         const requestLabels = labels || this.labels;
@@ -187,7 +190,7 @@ export class VertexGoogleProvider implements VertexModelProvider {
                 generationConfig.labels = requestLabels;
             }
 
-            const client = await this.getClient();
+            client = await this.getClient();
             if (cancellation.signal.aborted) {
                 throw new vscode.CancellationError();
             }
@@ -252,6 +255,10 @@ export class VertexGoogleProvider implements VertexModelProvider {
                 throw normalized;
             }
             this.logger.log(`  ❌ Google provideLanguageModelChatResponse error: ${e}`);
+            if (isAuthError(e) && this.client === client) {
+                // The SDK client keeps the credentials it loaded; drop it so the next request reads a new login.
+                this.client = undefined;
+            }
             checkAuthError(e);
             throw e;
         } finally {

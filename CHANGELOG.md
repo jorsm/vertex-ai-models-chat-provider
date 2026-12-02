@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Pick up a new Google login on the next request after the credentials expire, without **Refresh Models** or a reload. This covers `gcloud auth application-default login` for Gemini and Claude, and `gcloud auth login` with the proxy. When Google asks you to sign in again (for example because of your organization's session length policy), the error now says so, and direct Claude requests show the sign-in message instead of a connection error.
+
 ## [0.7.15] — 2026-12-01
 
 ### Added
