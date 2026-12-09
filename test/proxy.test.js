@@ -4,6 +4,7 @@ const Module = require("node:module");
 const settings = {};
 const inspections = {};
 const logs = [];
+const loggerShowCalls = [];
 class TextPart {
     constructor(value) {
         this.value = value;
@@ -115,6 +116,9 @@ try {
         if (request.endsWith("/Logger"))
             return {
                 Logger: class {
+                    static show(preserveFocus = true) {
+                        loggerShowCalls.push(preserveFocus);
+                    }
                     log(v) {
                         logs.push(v);
                     }
@@ -199,6 +203,8 @@ const jwt = (claims = {}) => `header.${Buffer.from(JSON.stringify({ email: "deve
 test.afterEach(() => {
     for (const key of Object.keys(settings)) delete settings[key];
     for (const key of Object.keys(inspections)) delete inspections[key];
+    logs.length = 0;
+    loggerShowCalls.length = 0;
     credentialCommandCount = 0;
     commandResult = undefined;
 });
@@ -2218,7 +2224,130 @@ for (const proxy of [
         assert.equal(h.calls.length, 0);
         assert.equal(h.records.length, 0);
     });
+
+    test(`${proxy ? "proxy" : "direct"} verbose project-label diagnostics block before HTTP and throttle repeated notifications`, async (t) => {
+        if (proxy) inspections.proxyUrl = { globalValue: "https://gateway.test" };
+        settings.enableProjectLabel = true;
+        inspections.enableProjectLabel = { globalValue: true };
+        const originalConfiguration = vscode.workspace.getConfiguration;
+        vscode.workspace.getConfiguration = (section, uri) => {
+            const config = originalConfiguration(section, uri);
+            return {
+                ...config,
+                inspect: (key) => (key === "projectLabelValue" ? { globalValue: "user-scope-ignored" } : config.inspect(key)),
+            };
+        };
+        const originalShowError = vscode.window.showErrorMessage;
+        const shownNotifications = [];
+        vscode.window.showErrorMessage = (message, ...items) => {
+            shownNotifications.push({ message, items });
+            return Promise.resolve(items[0]);
+        };
+        t.after(() => {
+            vscode.workspace.getConfiguration = originalConfiguration;
+            vscode.window.showErrorMessage = originalShowError;
+        });
+        const { name, workspaceFolders, getWorkspaceFolder } = vscode.workspace;
+        Object.assign(vscode.workspace, { name: undefined, workspaceFolders: undefined, getWorkspaceFolder: () => undefined });
+        t.after(() => Object.assign(vscode.workspace, { name, workspaceFolders, getWorkspaceFolder }));
+        const originalFetch = global.fetch;
+        let requests = 0;
+        global.fetch = async () => {
+            requests++;
+            throw Error("no backend may be contacted");
+        };
+        t.after(() => {
+            global.fetch = originalFetch;
+        });
+        const h = harness([model("gemini-test")]);
+        const args = [
+            "gemini-test",
+            userMessage(),
+            {},
+            { report() {} },
+            cancellation().token,
+            rootB,
+        ];
+        // First failure: blocks before HTTP, emits verbose diagnostics, shows blocking notification with Show Output.
+        await assert.rejects(h.dispatcher.infer(...args), (error) => error.code === "Blocked" && /Local configuration error.*vscode-vertex-ai-project/.test(error.message));
+        await Promise.resolve();
+        assert.equal(requests, 0);
+        assert.equal(shownNotifications.length, 1);
+        assert.deepEqual(shownNotifications[0].items, ["Show Output"]);
+        assert.deepEqual(loggerShowCalls, [true]);
+        const logText = logs.join("\n");
+        assert.match(logText, /BLOCKING REQUEST/);
+        assert.match(logText, /Why resolution failed for 'vscode-vertex-ai-project'/);
+        assert.match(logText, /IGNORED: projectLabelValue only reads workspaceFolder\/workspace scope/);
+        assert.match(logText, /Checked strategies:/);
+        assert.match(logText, /How to fix:/);
+
+        // Second immediate failure (retry burst): blocks & logs again, suppresses duplicate popup within cooldown.
+        await assert.rejects(h.dispatcher.infer(...args), (error) => error.code === "Blocked");
+        assert.equal(shownNotifications.length, 1);
+
+        // Resetting warning state (config/workspace change) allows the blocking notification to appear again.
+        h.dispatcher.resetMissingLabelWarnings();
+        await assert.rejects(h.dispatcher.infer(...args), (error) => error.code === "Blocked");
+        assert.equal(shownNotifications.length, 2);
+    });
+
+    test(`${proxy ? "proxy" : "direct"} logs workspace override when enableProjectLabel is disabled locally and never leaks user identity in new label logs`, async (t) => {
+        if (proxy) {
+            inspections.proxyUrl = { globalValue: "https://gateway.test" };
+            fakeDiscovery(t, [{ id: "gemini-test", vendor: "google" }]);
+        }
+        settings.enableProjectLabel = false;
+        inspections.enableProjectLabel = { globalValue: true, workspaceValue: false };
+        settings.enableUserLabel = true;
+        settings.userLabelValue = "SECRET_USER_MARKER@example.com";
+        inspections.enableUserLabel = { globalValue: true };
+        const h = harness([model("gemini-test")], { getResolvedAuthOptions: async () => ({}) });
+        if (!proxy) {
+            h.dispatcher.activeProviders.get("google").pingModel = async () => true;
+        }
+        await h.dispatcher.discoverModelsAndRegion();
+        logs.length = 0;
+        await h.dispatcher.infer("gemini-test", userMessage(), { tools: [] }, { report() {} }, cancellation().token, rootB);
+        const logText = logs.join("\n");
+        assert.match(logText, /enableProjectLabel=false \(source=workspace; workspace=false, global=true\)/);
+        assert.match(logText, /Project label 'vscode-vertex-ai-project' is disabled/);
+        assert.equal(logText.toLowerCase().includes("secret_user_marker"), false);
+    });
 }
+
+test("proxy gateway missing-label 400 logs local setting scope and triggers blocking notification", async (t) => {
+    inspections.proxyUrl = { globalValue: "https://gateway.test" };
+    fakeDiscovery(t, [{ id: "gemini-test", vendor: "google" }]);
+    settings.enableProjectLabel = false;
+    inspections.enableProjectLabel = { globalValue: true, workspaceValue: false };
+    const originalShowError = vscode.window.showErrorMessage;
+    const shownNotifications = [];
+    vscode.window.showErrorMessage = (message, ...items) => {
+        shownNotifications.push({ message, items });
+        return Promise.resolve(undefined);
+    };
+    t.after(() => {
+        vscode.window.showErrorMessage = originalShowError;
+    });
+    const h = harness([model("gemini-test")]);
+    await h.dispatcher.discoverModelsAndRegion();
+    h.dispatcher.activeProviders.get("google").provideLanguageModelChatResponse = async () => {
+        throw new GatewayError("Missing required label 'vscode-vertex-ai-project'.", 400, "FAILED_PRECONDITION");
+    };
+    await assert.rejects(
+        h.dispatcher.provideLanguageModelChatResponse({ id: "gemini-test" }, userMessage(), {}, { report() {} }, cancellation().token),
+        (error) => error.name === "LanguageModelError" && error.code === "Blocked" && error.message.startsWith("HTTP 400: Missing required label 'vscode-vertex-ai-project'"),
+    );
+    const logText = logs.join("\n");
+    assert.match(logText, /Request rejected by server.*vertexAiChat\.enableProjectLabel.*source=workspace; workspace=false, global=true/);
+    assert.equal(shownNotifications.length, 1);
+    assert.deepEqual(shownNotifications[0].items, ["Show Output"]);
+
+    // Repeated 400 within cooldown (e.g. Copilot SDK retries) must not spam duplicate notifications even when project label is disabled locally.
+    await assert.rejects(h.dispatcher.provideLanguageModelChatResponse({ id: "gemini-test" }, userMessage(), {}, { report() {} }, cancellation().token), (error) => error.name === "LanguageModelError" && error.code === "Blocked");
+    assert.equal(shownNotifications.length, 1);
+});
 
 for (const changed of [
     "tools",

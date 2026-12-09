@@ -87,7 +87,8 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
     private _labelsPromise: Promise<void> | null = null;
     private labelUpdateRevision = 0;
     private cachedUserEmail: string | undefined;
-    private readonly missingLabelWarnings = new Set<"user" | "project">();
+    private static readonly LABEL_WARNING_COOLDOWN_MS = 30_000;
+    private readonly missingLabelWarningTimestamps = new Map<"user" | "project", number>();
     private readonly logger = new Logger("VertexChatModelDispatcher");
 
     /** Fires when the available model list changes — VS Code re-queries provideLanguageModelChatInformation. */
@@ -183,20 +184,102 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
         return sanitized || undefined;
     }
 
-    private failMissingLabelValue(label: "user" | "project", lookupFailed = false): never {
+    public resetMissingLabelWarnings(): void {
+        this.missingLabelWarningTimestamps.clear();
+    }
+
+    public logEnvironmentSummary(reason: string): void {
+        const config = vscode.workspace.getConfiguration("vertexAiChat");
+        const enableUser = Boolean(config.get<boolean>("enableUserLabel"));
+        const enableProject = Boolean(config.get<boolean>("enableProjectLabel"));
+        const enableUserScope = this.describeBooleanSettingScope(config.inspect<boolean>("enableUserLabel"), enableUser);
+        const enableProjectScope = this.describeBooleanSettingScope(config.inspect<boolean>("enableProjectLabel"), enableProject);
+        const wsFile = vscode.workspace.workspaceFile ? path.posix.basename(vscode.workspace.workspaceFile.path) : "none";
+        const folders = vscode.workspace.workspaceFolders;
+        const folderSummary = folders?.length ? `${folders.length} [${folders.map((f) => f.name).join(", ")}]` : "0 (none)";
+        const proxyUrl = this.getProxyUrl();
+        const transport = proxyUrl ? `proxy (${proxyUrl})` : "direct";
+        this.logger.log(`🧭 Workspace context (${reason}): workspaceFile=${wsFile}, workspaceName=${vscode.workspace.name ?? "none"}, workspaceFolders=${folderSummary}`);
+        this.logger.log(`🏷️  Label config (${reason}): enableUserLabel=${enableUserScope}; enableProjectLabel=${enableProjectScope}; transport=${transport}; projectId=${this.projectId.trim() || "(unset)"}`);
+    }
+
+    private describeBooleanSettingScope(
+        inspection:
+            | {
+                  defaultValue?: boolean;
+                  globalValue?: boolean;
+                  workspaceValue?: boolean;
+                  workspaceFolderValue?: boolean;
+              }
+            | undefined,
+        effective: boolean,
+    ): string {
+        if (!inspection) {
+            return `${effective} (scope=unavailable)`;
+        }
+        const overrides: string[] = [];
+        if (inspection.workspaceFolderValue !== undefined) {
+            overrides.push(`workspaceFolder=${inspection.workspaceFolderValue}`);
+        }
+        if (inspection.workspaceValue !== undefined) {
+            overrides.push(`workspace=${inspection.workspaceValue}`);
+        }
+        if (inspection.globalValue !== undefined) {
+            overrides.push(`global=${inspection.globalValue}`);
+        }
+        if (overrides.length === 0) {
+            return `${effective} (default)`;
+        }
+        const activeSource = inspection.workspaceFolderValue !== undefined ? "workspaceFolder" : inspection.workspaceValue !== undefined ? "workspace" : "global";
+        const extra = overrides.length > 1 ? `; ${overrides.join(", ")}` : "";
+        return `${effective} (source=${activeSource}${extra})`;
+    }
+
+    private describeResourceContext(resource: vscode.Uri | undefined): string {
+        if (!resource) {
+            return "none (no active text editor)";
+        }
+        const folder = vscode.workspace.getWorkspaceFolder(resource);
+        return folder ? `${resource.scheme ?? "uri"} (matched workspace folder '${folder.name}')` : `${resource.scheme ?? "uri"} (outside workspace folders)`;
+    }
+
+    private showBlockingNotification(label: "user" | "project", message: string): void {
+        const now = Date.now();
+        const lastShown = this.missingLabelWarningTimestamps.get(label);
+        if (lastShown !== undefined && now - lastShown < VertexChatModelDispatcher.LABEL_WARNING_COOLDOWN_MS) {
+            return;
+        }
+        this.missingLabelWarningTimestamps.set(label, now);
+        void Promise.resolve(vscode.window.showErrorMessage(`Google Agent Platform: ${message}`, "Show Output")).then(
+            (selection) => {
+                if (selection === "Show Output") {
+                    Logger.show(true);
+                }
+            },
+            (err) => {
+                this.logger.log(`⚠️ Failed to display blocking notification: ${err}`);
+            },
+        );
+    }
+
+    private failMissingLabelValue(label: "user" | "project", lookupFailed = false, diagnosticDetails?: string[]): never {
         const setting = label === "user" ? "vertexAiChat.userLabelValue" : "vertexAiChat.projectLabelValue";
         const reason = lookupFailed ? "automatic value lookup failed" : "no valid value is available";
         const message = `Local configuration error: 'vscode-vertex-ai-${label}' is enabled but ${reason}. No request was sent. Set '${setting}' or fix the automatic value.`;
-        this.logger.log(message);
-        if (!this.missingLabelWarnings.has(label)) {
-            this.missingLabelWarnings.add(label);
-            void vscode.window.showErrorMessage(`Google Agent Platform: ${message}`);
+        const proxyUrl = this.getProxyUrl();
+        const target = proxyUrl ? `proxy (${proxyUrl})` : "Vertex AI";
+        this.logger.log(`⛔ BLOCKING REQUEST (${target} was not contacted): ${message}`);
+        if (diagnosticDetails) {
+            for (const line of diagnosticDetails) {
+                this.logger.log(`  ${line}`);
+            }
         }
+        this.showBlockingNotification(label, message);
         throw vscode.LanguageModelError.Blocked(message);
     }
 
     private clearMissingLabelWarning(label: "user" | "project"): void {
-        this.missingLabelWarnings.delete(label);
+        this.missingLabelWarningTimestamps.delete(label);
     }
 
     // ── Discovery ───────────────────────────────────────────────────────────
@@ -617,13 +700,30 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
         progress: vscode.Progress<vscode.LanguageModelResponsePart>,
         token: vscode.CancellationToken,
     ): Promise<void> {
+        const resource = vscode.window.activeTextEditor?.document.uri;
         try {
             const preferences = captureEffortPreferences();
-            await this.infer(model.id, messages, options, progress, token, vscode.window.activeTextEditor?.document.uri, preferences);
+            await this.infer(model.id, messages, options, progress, token, resource, preferences);
         } catch (error) {
             // Generic Error loses the HTTP classification across the VS Code RPC boundary.
             if (error instanceof GatewayError) {
                 const message = `HTTP ${error.status ?? "unknown"}: ${error.message}`;
+                if (error.status === 400) {
+                    const missingLabelMatch = /Missing required label '(vscode-vertex-ai-(project|user))'/i.exec(error.message);
+                    if (missingLabelMatch?.[1] && missingLabelMatch[2]) {
+                        const missingLabelName = missingLabelMatch[1];
+                        const labelKey = missingLabelMatch[2].toLowerCase() as "project" | "user";
+                        const settingName = labelKey === "project" ? "vertexAiChat.enableProjectLabel" : "vertexAiChat.enableUserLabel";
+                        const shortKey = labelKey === "project" ? "enableProjectLabel" : "enableUserLabel";
+                        const config = vscode.workspace.getConfiguration("vertexAiChat", resource);
+                        const effective = Boolean(config.get<boolean>(shortKey));
+                        const scopeDesc = this.describeBooleanSettingScope(config.inspect<boolean>(shortKey), effective);
+                        this.logger.log(
+                            `⛔ Request rejected by server (${message}). In this VS Code window '${settingName}' evaluated to ${scopeDesc}. If you started Copilot SDK / Agent Host from another VS Code window, its shared bridge may have routed the request to this window's workspace configuration.`,
+                        );
+                        this.showBlockingNotification(labelKey, `Request blocked by server: Missing required label '${missingLabelName}'. In this window '${settingName}' is ${scopeDesc}.`);
+                    }
+                }
                 if (error.status === 401 || error.status === 403) {
                     throw vscode.LanguageModelError.NoPermissions(message);
                 }
@@ -657,12 +757,16 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
      * Throws `vscode.LanguageModelError.Blocked` via `failMissingLabelValue("user")` if an enabled
      * user label cannot be resolved.
      */
-    private async resolveUserLabel(config: vscode.WorkspaceConfiguration, token: vscode.CancellationToken, revision: number): Promise<string> {
+    private async resolveUserLabel(config: vscode.WorkspaceConfiguration, token: vscode.CancellationToken, revision: number, enableScope: string): Promise<string> {
         // 1. Check for an explicitly configured user label, which overrides automatic identity resolution.
-        const configuredValue = this.getValidLabelValue(config.get<string>("userLabelValue"));
+        const rawConfigured = config.get<string>("userLabelValue");
+        const configuredValue = this.getValidLabelValue(rawConfigured);
         if (configuredValue) {
+            this.logger.log(`  🏷️  User label 'vscode-vertex-ai-user' resolved from vertexAiChat.userLabelValue.`);
             return configuredValue;
         }
+        const inspection = config.inspect<string>("userLabelValue");
+        const configuredScopeHint = rawConfigured?.trim() ? "configured userLabelValue sanitized to empty" : "userLabelValue unset";
 
         // 2. Resolve user identity dynamically from active credentials or gcloud account.
         let identity: string | undefined;
@@ -672,7 +776,13 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
             if (error instanceof vscode.CancellationError || token.isCancellationRequested) {
                 throw new vscode.CancellationError();
             }
-            this.failMissingLabelValue("user", true);
+            const reasonDetail = error instanceof Error ? error.message : String(error);
+            this.failMissingLabelValue("user", true, [
+                `enableUserLabel: ${enableScope}`,
+                `userLabelValue inspection: ${configuredScopeHint} (workspaceFolder=${Boolean(inspection?.workspaceFolderValue)}, workspace=${Boolean(inspection?.workspaceValue)}, global=${Boolean(inspection?.globalValue)})`,
+                `AuthManager.getIdentity() threw: ${reasonDetail}`,
+                `Remediation: Sign in with gcloud / ADC or configure 'vertexAiChat.userLabelValue'.`,
+            ]);
         }
 
         if (token.isCancellationRequested) {
@@ -684,11 +794,18 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
 
         const resolvedIdentityValue = this.getValidLabelValue(identity);
         if (resolvedIdentityValue) {
+            this.logger.log(`  🏷️  User label 'vscode-vertex-ai-user' resolved from active Google identity.`);
             return resolvedIdentityValue;
         }
 
         // Fallback: No valid user label could be determined.
-        return this.failMissingLabelValue("user");
+        const identityState = identity?.trim() ? "non-empty identity sanitized to empty" : "AuthManager.getIdentity() returned no identity";
+        return this.failMissingLabelValue("user", false, [
+            `enableUserLabel: ${enableScope}`,
+            `userLabelValue inspection: ${configuredScopeHint} (workspaceFolder=${Boolean(inspection?.workspaceFolderValue)}, workspace=${Boolean(inspection?.workspaceValue)}, global=${Boolean(inspection?.globalValue)})`,
+            `Identity lookup result: ${identityState}`,
+            `Remediation: Sign in with gcloud / ADC or configure 'vertexAiChat.userLabelValue'.`,
+        ]);
     }
 
     /**
@@ -740,12 +857,22 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
      * Throws `vscode.LanguageModelError.Blocked` via `failMissingLabelValue("project")` if an enabled
      * project label cannot be resolved.
      */
-    private resolveProjectLabel(config: vscode.WorkspaceConfiguration, resource: vscode.Uri | undefined): string {
+    private resolveProjectLabel(config: vscode.WorkspaceConfiguration, resource: vscode.Uri | undefined, enableScope: string): string {
         // Check for an explicitly configured value first, which overrides any automatic inference.
         const inspection = config.inspect<string>("projectLabelValue");
-        const configuredValue = this.getValidLabelValue(inspection?.workspaceFolderValue || inspection?.workspaceValue);
-        if (configuredValue) {
-            return configuredValue;
+        const workspaceFolderRaw = inspection?.workspaceFolderValue;
+        const workspaceRaw = inspection?.workspaceValue;
+        const globalRaw = inspection?.globalValue;
+
+        const workspaceFolderValue = this.getValidLabelValue(workspaceFolderRaw);
+        if (workspaceFolderValue) {
+            this.logger.log(`  🏷️  Project label 'vscode-vertex-ai-project' resolved to '${workspaceFolderValue}' via explicit vertexAiChat.projectLabelValue (workspaceFolder scope).`);
+            return workspaceFolderValue;
+        }
+        const workspaceValue = this.getValidLabelValue(workspaceRaw);
+        if (workspaceValue) {
+            this.logger.log(`  🏷️  Project label 'vscode-vertex-ai-project' resolved to '${workspaceValue}' via explicit vertexAiChat.projectLabelValue (workspace scope).`);
+            return workspaceValue;
         }
 
         // If not set, infer a value from the workspace context.
@@ -758,17 +885,20 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
         if (isMultiRootWorkspace && activeResourceFolder) {
             const activeResourceFolderValue = this.getValidLabelValue(activeResourceFolder.name);
             if (activeResourceFolderValue) {
+                this.logger.log(`  🏷️  Project label 'vscode-vertex-ai-project' resolved to '${activeResourceFolderValue}' via multi-root active editor folder ('${activeResourceFolder.name}').`);
                 return activeResourceFolderValue;
             }
         }
 
         // 2. In a multi-root workspace without a matching resource folder, use the workspace name.
-        if (isMultiRootWorkspace && !activeResourceFolder && workspaceName) {
+        if (isMultiRootWorkspace && workspaceName) {
+            this.logger.log(`  🏷️  Project label 'vscode-vertex-ai-project' resolved to '${workspaceName}' via multi-root workspace name.`);
             return workspaceName;
         }
 
         // 3. In a single-folder or folderless context, use the workspace name.
         if (!isMultiRootWorkspace && workspaceName) {
+            this.logger.log(`  🏷️  Project label 'vscode-vertex-ai-project' resolved to '${workspaceName}' via workspace name.`);
             return workspaceName;
         }
 
@@ -776,6 +906,7 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
         if (resource) {
             const resourceFolderValue = this.getValidLabelValue(activeResourceFolder?.name);
             if (resourceFolderValue) {
+                this.logger.log(`  🏷️  Project label 'vscode-vertex-ai-project' resolved to '${resourceFolderValue}' via active resource folder ('${activeResourceFolder?.name}').`);
                 return resourceFolderValue;
             }
         }
@@ -784,37 +915,73 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
         if (workspaceFolders?.length === 1) {
             const singleFolderValue = this.getValidLabelValue(workspaceFolders[0]?.name);
             if (singleFolderValue) {
+                this.logger.log(`  🏷️  Project label 'vscode-vertex-ai-project' resolved to '${singleFolderValue}' via single open workspace folder ('${workspaceFolders[0]?.name}').`);
                 return singleFolderValue;
             }
         }
 
-        // Fallback: No valid project label could be determined.
-        return this.failMissingLabelValue("project");
+        // Fallback: No valid project label could be determined — collect verbose diagnostics before blocking.
+        const wsFile = vscode.workspace.workspaceFile ? path.posix.basename(vscode.workspace.workspaceFile.path) : "none";
+        const rawWsName = vscode.workspace.name ?? "none";
+        const cleanedWsName = vscode.workspace.name ? vscode.workspace.name.replace(/\s*\([^)]*\)$/, "") : "none";
+        const folderNames = workspaceFolders?.length ? workspaceFolders.map((f) => `'${f.name}'`).join(", ") : "none";
+        const describeRawSetting = (raw: string | undefined, label: string) => {
+            if (raw === undefined || raw === "") {
+                return `${label}=unset`;
+            }
+            if (!raw.trim()) {
+                return `${label}=whitespace-only (ignored)`;
+            }
+            return `${label}='${raw}' (sanitized to empty; ignored)`;
+        };
+        const globalNote = globalRaw?.trim() ? `global='${globalRaw}' (IGNORED: projectLabelValue only reads workspaceFolder/workspace scope, not User/global)` : "global=unset";
+
+        const diagnostics: string[] = [
+            `Why resolution failed for 'vscode-vertex-ai-project':`,
+            `  - Setting 'vertexAiChat.enableProjectLabel': ${enableScope}`,
+            `  - Active resource context: ${this.describeResourceContext(resource)}`,
+            `  - Setting 'vertexAiChat.projectLabelValue': ${describeRawSetting(workspaceFolderRaw, "workspaceFolder")}, ${describeRawSetting(workspaceRaw, "workspace")}, ${globalNote}`,
+            `  - Workspace state: workspaceFile=${wsFile}, workspace.name='${rawWsName}' (cleaned='${cleanedWsName}'), workspaceFolders=${workspaceFolders?.length ?? 0} [${folderNames}]`,
+            `  - Checked strategies:`,
+            `      1. Explicit projectLabelValue (workspaceFolder/workspace): ${workspaceFolderRaw?.trim() || workspaceRaw?.trim() ? "present but invalid/empty after sanitization" : "not configured"}`,
+            `      2. Multi-root active resource folder: ${!isMultiRootWorkspace ? `skipped (workspaceFolders=${workspaceFolders?.length ?? 0}, not multi-root)` : !resource ? "skipped (no active editor resource)" : !activeResourceFolder ? "skipped (active resource is outside workspace folders)" : `folder '${activeResourceFolder.name}' sanitized to empty`}`,
+            `      3. Multi-root workspace name: ${!isMultiRootWorkspace ? "skipped (not multi-root)" : "skipped (no valid .code-workspace filename or workspace.name)"}`,
+            `      4. Workspace name: ${isMultiRootWorkspace ? "skipped (multi-root)" : rawWsName === "none" && wsFile === "none" ? "failed (no workspace or folder open in this VS Code window)" : "failed (workspace name/file sanitized to empty)"}`,
+            `      5. Active resource folder fallback: ${!resource ? "skipped (no active editor resource)" : !activeResourceFolder ? "skipped (active resource does not belong to any workspace folder)" : `folder '${activeResourceFolder.name}' sanitized to empty`}`,
+            `      6. Single open folder fallback: ${workspaceFolders?.length === 1 ? `failed (folder '${workspaceFolders[0]?.name}' sanitized to empty)` : `skipped (workspaceFolders=${workspaceFolders?.length ?? 0})`}`,
+            `  - How to fix: Open a workspace or folder in this VS Code window, set 'vertexAiChat.projectLabelValue' in Workspace/Folder settings, or disable 'vertexAiChat.enableProjectLabel'.`,
+        ];
+
+        return this.failMissingLabelValue("project", false, diagnostics);
     }
 
-    private async resolveRequestLabels(resource: vscode.Uri | undefined, token: vscode.CancellationToken): Promise<Record<string, string>> {
+    private async resolveRequestLabels(resource: vscode.Uri | undefined, token: vscode.CancellationToken, modelId?: string): Promise<Record<string, string>> {
         if (token.isCancellationRequested) {
             throw new vscode.CancellationError();
         }
         const revision = this.connectionRevision;
         // Resolve labels for this specific request (resource-aware)
         const config = vscode.workspace.getConfiguration("vertexAiChat", resource);
+        const enableUser = Boolean(config.get<boolean>("enableUserLabel"));
+        const enableProject = Boolean(config.get<boolean>("enableProjectLabel"));
+        const userEnableScope = this.describeBooleanSettingScope(config.inspect<boolean>("enableUserLabel"), enableUser);
+        const projectEnableScope = this.describeBooleanSettingScope(config.inspect<boolean>("enableProjectLabel"), enableProject);
         const requestLabels: Record<string, string> = {};
 
-        if (config.get<boolean>("enableUserLabel")) {
-            const userLabelValue = await this.resolveUserLabel(config, token, revision);
+        this.logger.log(`🏷️  Evaluating request labels${modelId ? ` for model '${modelId}'` : ""}: enableUserLabel=${userEnableScope}, enableProjectLabel=${projectEnableScope}, resource=${this.describeResourceContext(resource)}`);
+
+        if (enableUser) {
+            const userLabelValue = await this.resolveUserLabel(config, token, revision, userEnableScope);
             this.clearMissingLabelWarning("user");
             requestLabels["vscode-vertex-ai-user"] = userLabelValue;
-        } else {
-            this.clearMissingLabelWarning("user");
         }
 
-        if (config.get<boolean>("enableProjectLabel")) {
-            const projectLabelValue = this.resolveProjectLabel(config, resource);
+        if (enableProject) {
+            const projectLabelValue = this.resolveProjectLabel(config, resource, projectEnableScope);
             this.clearMissingLabelWarning("project");
             requestLabels["vscode-vertex-ai-project"] = projectLabelValue;
         } else {
-            this.clearMissingLabelWarning("project");
+            this.logger.log(`  ℹ️  Project label 'vscode-vertex-ai-project' is disabled (${projectEnableScope}); it will not be sent with this request.`);
         }
 
         return requestLabels;
@@ -854,7 +1021,7 @@ export class VertexChatModelDispatcher implements vscode.LanguageModelChatProvid
             if (cancellation.signal.aborted) {
                 throw new vscode.CancellationError();
             }
-            const labelsPromise = this.resolveRequestLabels(resource, requestToken);
+            const labelsPromise = this.resolveRequestLabels(resource, requestToken, modelId);
             const requestLabels = await cancellableRequest(() => labelsPromise, cancellation.signal);
             if (revision !== this.connectionRevision) {
                 throw new Error("Configuration changed before inference. Refresh Models.");
