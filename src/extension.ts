@@ -45,6 +45,7 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(costStatusBar);
 
     const provider = new VertexChatModelDispatcher(projectId, usageTracker, authManager, catalogResolver);
+    provider.logEnvironmentSummary("activation");
     const thinkingEffort = new ConfigureThinkingEffort(provider, context);
     context.subscriptions.push(
         thinkingEffort,
@@ -242,9 +243,18 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                 }
             }
-            if (e.affectsConfiguration("vertexAiChat.enableUserLabel") || e.affectsConfiguration("vertexAiChat.enableProjectLabel")) {
+            if (e.affectsConfiguration("vertexAiChat.enableUserLabel") || e.affectsConfiguration("vertexAiChat.enableProjectLabel") || e.affectsConfiguration("vertexAiChat.userLabelValue") || e.affectsConfiguration("vertexAiChat.projectLabelValue")) {
+                provider.resetMissingLabelWarnings();
+                provider.logEnvironmentSummary("label settings changed");
                 await provider.updateLabels();
             }
+        }),
+    );
+
+    context.subscriptions.push(
+        vscode.workspace.onDidChangeWorkspaceFolders(() => {
+            provider.resetMissingLabelWarnings();
+            provider.logEnvironmentSummary("workspace folders changed");
         }),
     );
 }

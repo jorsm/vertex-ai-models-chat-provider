@@ -17,6 +17,14 @@ export class Logger {
     }
 
     /**
+     * Reveals the shared Output Channel in VS Code.
+     */
+    public static show(preserveFocus = true): void {
+        Logger.initialize();
+        Logger.outputChannel.show(preserveFocus);
+    }
+
+    /**
      * Factory method to get a logger instance (optional alternative to `new Logger()`)
      */
     public static getLogger(context: string): Logger {

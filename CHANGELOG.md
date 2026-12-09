@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- Verbose, privacy-safe Output channel diagnostics (`Google Agent Platform for Copilot Chat`) on activation, label/workspace configuration changes, and per-request label evaluation, including exact setting scopes (highlighting workspace overrides vs User settings) and an explanatory log and notification when the server rejects a request for a missing required label.
+- Added a `"Show Output"` button to missing-label blocking error notifications, and replaced permanent session-wide warning suppression with a 30-second cooldown that resets when configuration or workspace folders change.
+
+### Fixed
+
+- When `vertexAiChat.enableProjectLabel` is enabled and no valid `vscode-vertex-ai-project` value can be resolved, the extension now writes a detailed multi-line breakdown of all inspected settings, workspace context, and evaluated fallback strategies before blocking the request and showing the blocking notification.
+
 ## [0.7.16] — 2026-12-02
 
 ### Fixed
