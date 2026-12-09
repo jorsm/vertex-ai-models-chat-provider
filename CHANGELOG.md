@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.7.17] — 2026-12-09
+
 ### Added
 
 - Verbose, privacy-safe Output channel diagnostics (`Google Agent Platform for Copilot Chat`) on activation, label/workspace configuration changes, and per-request label evaluation, including exact setting scopes (highlighting workspace overrides vs User settings) and an explanatory log and notification when the server rejects a request for a missing required label.
