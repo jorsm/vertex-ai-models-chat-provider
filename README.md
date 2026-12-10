@@ -51,21 +51,6 @@ Before you start, make sure the target Google Cloud project is ready:
 
 For Remote SSH, Dev Containers, and Codespaces, install the extension and configure credentials in the remote workspace environment. See [Setup & Configuration](https://github.com/jorsm/vertex-ai-models-chat-provider/wiki/Setup-&-Configuration).
 
-> [!WARNING]
-> **Multi-window VS Code caveat when using Copilot SDK (instead of Local)**
->
-> VS Code's **Local** chat runs directly in the active window's Extension Host, so it always uses that window's workspace settings (`vertexAiChat.projectId`, `enableProjectLabel`, `projectLabelValue`, `thinkingEffortByModel`) and logs to that window's Output channel.
->
-> **Copilot SDK** runs in a single shared `agenthost` process across all open VS Code windows, and its BYOK bridge binds to **one** window's Extension Host (typically the first window opened). When multiple VS Code windows are open:
->
-> - **Workspace overrides from another window may apply:** A Copilot SDK chat started in Window B can be routed through Window A. If Window A has no folder open, uses a different `projectId`/`projectLabelValue`, or overrides `vertexAiChat.enableProjectLabel` to `false`, requests may be attributed to the wrong project or fail (for example, `HTTP 400: Missing required label 'vscode-vertex-ai-project'`, retried by Copilot SDK as `502`).
-> - **Logs appear in the bridge window:** Your active window's **Google Agent Platform for Copilot Chat** Output channel may show no request logs while the failure is logged in the other open window (which also shows a blocking notification with **Show Output**).
->
-> **Workarounds:**
->
-> 1. Prefer **Local** chat mode when working across multiple open VS Code windows with different settings or projects.
-> 2. Alternatively, keep a single VS Code window open (or open your primary workspace first), and avoid leaving an empty window or a workspace with `enableProjectLabel: false` open alongside proxy-enforced workspaces.
-
 In direct mode, model discovery groups effort variants by their model endpoint and shares each endpoint's result across its catalog entries. It allows up to **45 seconds per endpoint in each region** by default, covering its requests and retry delays after it leaves the queue. If discovery needs more time, change **Model Discovery Timeout Seconds** in VS Code Settings or set a custom value in user or workspace settings:
 
 ```json
