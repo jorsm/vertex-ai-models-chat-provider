@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.7.18] — 2026-12-20
+
 ### Added
 
 - Gemini Helium (`gemini-helium`) with Minimal/Low/Medium/High/XHigh thinking effort (High default), vision and tool calling. Like the Gemini 4 models, it reserves a 65,536-token reasoning and output limit within its shared 1,048,576-token context. Costs are estimated at the global Standard rates per million tokens: $1.50 input, $7.50 output and $0.075 cache read. Google offers Gemini Helium to verified enterprise customers in `global` and `us` regions, so it appears only where discovery confirms access.
