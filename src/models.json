@@ -297,6 +297,35 @@
             }
         },
         {
+            "id": "gemini-helium",
+            "vendor": "google",
+            "displayName": "Gemini Helium",
+            "family": "gemini",
+            "version": "gemini-helium",
+            "maxInputTokens": 983040,
+            "maxOutputTokens": 65536,
+            "capabilities": {
+                "imageInput": true,
+                "toolCalling": true
+            },
+            "pricing": {
+                "input": 1.5,
+                "output": 7.5,
+                "cache_read": 0.075,
+                "cache_create": 0.0
+            },
+            "effort": {
+                "values": [
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh"
+                ],
+                "default": "high"
+            }
+        },
+        {
             "id": "gemini-4-neon",
             "vendor": "google",
             "displayName": "Gemini 4 Neon",
