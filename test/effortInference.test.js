@@ -275,12 +275,13 @@ for (const alias of legacyAliases) {
 }
 
 for (const id of [
+    "gemini-helium",
     "gemini-4-neon",
     "gemini-4-hydrogen",
     "gemini-4-carbon",
     "gemini-4-argon",
 ])
-    // Catches a Gemini 4 request that follows SDK continuation (on by default) or sends controls the model rejects.
+    // Catches a Gemini 4 / Helium request that follows SDK continuation (on by default) or sends controls the model rejects.
     test(`${id} uses a single-stream output limit without continuation or unsupported controls`, async () => {
         const h = adapter("google");
         const request = resolveEffort(catalog, id);
