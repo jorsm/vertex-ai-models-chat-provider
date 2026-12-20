@@ -10,6 +10,7 @@ test("bundles the focused Gemini coding catalog", () => {
     assert.deepEqual(
         googleModels.map((model) => model.id),
         [
+            "gemini-helium",
             "gemini-4-neon",
             "gemini-4-hydrogen",
             "gemini-4-carbon",
@@ -42,6 +43,10 @@ for (const [
     id,
     displayName,
 ] of [
+    [
+        "gemini-helium",
+        "Gemini Helium",
+    ],
     [
         "gemini-4-neon",
         "Gemini 4 Neon",
@@ -77,6 +82,18 @@ for (const [
     effortValues,
     effortDefault,
 ] of [
+    [
+        "gemini-helium",
+        { input: 1.5, output: 7.5, cache_read: 0.075, cache_create: 0 },
+        [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        ],
+        "high",
+    ],
     [
         "gemini-4-neon",
         { input: 3, output: 15, cache_read: 0.15, cache_create: 0 },

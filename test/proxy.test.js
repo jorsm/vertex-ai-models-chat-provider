@@ -2640,6 +2640,7 @@ for (const modelId of [
     "gemini-4-carbon",
     "gemini-4-neon",
     "gemini-4-hydrogen",
+    "gemini-helium",
 ])
     test(`${modelId} SDK transport preserves tool IDs and reasoning usage without following checkpoints`, async (t) => {
         const requests = streamingFetch(t, [
