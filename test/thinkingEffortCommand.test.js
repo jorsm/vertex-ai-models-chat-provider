@@ -2,7 +2,13 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const Module = require("node:module");
 const { EffortCatalog } = require("../out/effort/Effort.js");
-const models = require("../src/models.json").candidateModels;
+const { candidateModels } = require("../src/models.json");
+// Picked by ID, so adding or reordering catalog entries doesn't change what these tests exercise.
+const models = [
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-haiku-5-5",
+].map((id) => candidateModels.find((m) => m.id === id));
 let user = {},
     workspace = {},
     fail = false,
