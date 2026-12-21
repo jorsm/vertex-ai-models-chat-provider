@@ -4,7 +4,7 @@ const test = require("node:test");
 const catalog = require("../src/models.json");
 const { EffortCatalog } = require("../out/effort/Effort.js");
 
-// Global rates with the 5-minute cache write; neither model has a long-context tier.
+// Global rates with the 5-minute cache write; none of these models has a long-context tier.
 for (const [
     id,
     displayName,
@@ -15,6 +15,12 @@ for (const [
         "claude-opus-5-6",
         "Claude Opus 5.6",
         { input: 4, output: 20, cache_read: 0.2, cache_create: 5 },
+        "medium",
+    ],
+    [
+        "claude-sonnet-5-6",
+        "Claude Sonnet 5.6",
+        { input: 2, output: 10, cache_read: 0.1, cache_create: 2.5 },
         "medium",
     ],
     [

@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - Claude Opus 5.6 with Low/Medium/High/XHigh/Max thinking effort (Medium default), vision, tool calling, a 1M-token context and 128,000 output tokens. Costs are estimated at its global Vertex rates: $4 input, $20 output, $0.20 cache read and $5 cache write per million tokens. Vertex serves it only on the `global`, `us` and `eu` endpoints. It appears only after your project turns on data sharing with Anthropic (30-day retention) for this model, or is approved to use it with zero data retention; see the README.
+- Claude Sonnet 5.6 with Low/Medium/High/XHigh/Max thinking effort (Medium default, where Sonnet 5.5 defaults to High), vision, tool calling, a 1M-token context and 128,000 output tokens. Costs are estimated at its global Vertex rates: $2 input, $10 output, $0.10 cache read and $2.50 cache write per million tokens. Like Opus 5.6, Vertex doesn't serve it on single-region endpoints, but it doesn't need data sharing.
 
 ## [0.7.18] — 2026-12-20
 

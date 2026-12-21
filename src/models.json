@@ -204,6 +204,35 @@
             }
         },
         {
+            "id": "claude-sonnet-5-6",
+            "vendor": "anthropic",
+            "displayName": "Claude Sonnet 5.6",
+            "family": "claude",
+            "version": "claude-sonnet-5-6",
+            "maxInputTokens": 1000000,
+            "maxOutputTokens": 128000,
+            "capabilities": {
+                "imageInput": true,
+                "toolCalling": true
+            },
+            "pricing": {
+                "input": 2.0,
+                "output": 10.0,
+                "cache_read": 0.1,
+                "cache_create": 2.5
+            },
+            "effort": {
+                "values": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                ],
+                "default": "medium"
+            }
+        },
+        {
             "id": "claude-sonnet-5-5",
             "vendor": "anthropic",
             "displayName": "Claude Sonnet 5.5",
